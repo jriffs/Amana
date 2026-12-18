@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "contracts/amana-core",
+    "contracts/yield-adapters",
+]
+
+[workspace.dependencies]
+soroban-sdk = "22.0.0"
+# Note: For production / full Orbit 2026 builds prefer soroban-sdk >= 28
+# and Rust >= 1.84 with wasm32v1-none. This pin keeps the skeleton
+# compilable on older toolchains during early scaffolding.
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true
+
+[profile.release-with-logs]
+inherits = "release"
+debug-assertions = true
