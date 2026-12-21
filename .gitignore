@@ -19,6 +19,7 @@ target/
 .env.*
 !.env.example
 *.local
+/patches/
 
 # Python
 __pycache__/
