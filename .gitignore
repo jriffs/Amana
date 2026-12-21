@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+vendor/
+src1
+
+# Build and generated files
+Cargo.lock
+pnpm-lock.yaml
+pnpm-workspace.yaml
+dist/
+build/
+out/
+coverage/
+target/
+*.log
+
+# Environment and local configuration
+.env
+.env.*
+!.env.example
+*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# JavaScript / TypeScript
+.svelte-kit/
+/.pnpm-store/
+*.tsbuildinfo
+
+# Rust contract test artifacts
+test_snapshots/
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.sublime-*
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Archives
+*.zip
+*.tar
+*.gz

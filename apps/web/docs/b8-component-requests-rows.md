@@ -1,0 +1,5 @@
+| 20 Dec 2026 | B8 Landing / Settings / Activity | Deviation | Landing footer has only "How it works" and "Sign in with Passkey": Support, Privacy and Terms have no URLs yet. Add them when they exist. | landing | Open |
+| 20 Dec 2026 | B8 Settings | Deviation | Notification preferences are "Coming soon" rows, not switches (no Toggle component, by decision). Language and currency are disabled `Input`s. | settings | Open |
+| 20 Dec 2026 | B8 Settings | Deviation | Passkey device name and sign-out are mocked; `TODO(auth)` in `features/settings/settings.svelte.ts` and `settings/+page.svelte`. | settings | Open |
+| 20 Dec 2026 | B8 Activity | Deviation | Feed is built from sample content (`TODO(chain)` in `activity.service.ts`); savings rows are duplicated from the Savings sample until a shared source exists. Invoice rows link to `routes.invoice(id)`. | all | Open |
+| 20 Dec 2026 | B8 Landing | Deviation | The Landing page's "Start with Passkey" icon is ShieldCheck: no `fingerprint` icon in the installed Lucide set. | landing | Open |
