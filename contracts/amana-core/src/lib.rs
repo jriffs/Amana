@@ -17,7 +17,7 @@ pub use types::*;
 pub use yield_adapter::*;
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, symbol_short, Address, Bytes, BytesN, Env, String,
+    contract, contracterror, contractimpl, symbol_short, token, Address, Bytes, BytesN, Env, String,
 };
 
 use yield_adapter::{MockYieldAdapter, YieldAdapter};
@@ -98,13 +98,12 @@ fn execute_release(env: &Env, mut invoice: Invoice) -> Result<(), Error> {
 
     let (liquid, savings) = split_amount(total, invoice.save_bps);
 
-    // Credit savings balance for the freelancer
+    // Credit savings balance for the freelancer (still mock accounting)
     if savings > 0 {
         let existing = storage::get_savings(env, &invoice.freelancer);
         let (prev_principal, prev_shares) = existing
             .map(|s| (s.principal, s.shares))
             .unwrap_or((0, 0));
-        // Keep savings portion in the mock yield vault under freelancer key
         let new_shares = MockYieldAdapter::supply(env, &invoice.freelancer, savings);
         let bal = SavingsBalance {
             freelancer: invoice.freelancer.clone(),
@@ -115,8 +114,15 @@ fn execute_release(env: &Env, mut invoice: Invoice) -> Result<(), Error> {
         storage::set_savings(env, &bal);
     }
 
-    // Liquid portion is notionally transferred to freelancer.
-    // In production this would be a SAC transfer; mock only accounts.
+    // ★ REAL SAC TRANSFER — liquid portion to freelancer
+    if liquid > 0 {
+        let token = usdc_client(env);
+        token.transfer(
+            &env.current_contract_address(),
+            &invoice.freelancer,
+            &liquid,
+        );
+    }
 
     // Clear invoice yield position
     storage::remove_invoice_yield(env, invoice.id);
@@ -142,6 +148,12 @@ fn execute_release(env: &Env, mut invoice: Invoice) -> Result<(), Error> {
     );
 
     Ok(())
+}
+
+/// Returns a TokenClient for the configured USDC SAC.
+fn usdc_client(env: &Env) -> token::Client {
+    let config = storage::get_config(env);
+    token::Client::new(env, &config.usdc)
 }
 
 // ---------------------------------------------------------------------------
@@ -284,9 +296,17 @@ impl AmanaCore {
         if invoice.status != InvoiceStatus::Created {
             return Err(Error::InvalidStatus);
         }
-        // Exact match required — no partial funding in v1
         if amount != invoice.amount {
             return Err(Error::AmountMismatch);
+        }
+
+        // ★ REAL SAC CHECK — contract must already hold the USDC
+        // (CCTP / CctpForwarder / external transfer lands funds first)
+        let token = usdc_client(&env);
+        let contract = env.current_contract_address();
+        let bal = token.balance(&contract);
+        if bal < amount {
+            return Err(Error::InsufficientBalance);
         }
 
         let now = env.ledger().timestamp();
@@ -295,8 +315,7 @@ impl AmanaCore {
         storage::set_invoice(&env, &invoice);
 
         // Supply principal to mock yield vault (owner = contract)
-        let owner = env.current_contract_address();
-        let shares = MockYieldAdapter::supply(&env, &owner, amount);
+        let shares = MockYieldAdapter::supply(&env, &contract, amount);
 
         let pos = YieldPosition {
             adapter_id: 0, // mock
@@ -424,12 +443,19 @@ impl AmanaCore {
         let redeemed = MockYieldAdapter::redeem(&env, &freelancer, amount);
         let withdraw = if redeemed > 0 { redeemed } else { amount };
 
+        // ★ REAL SAC TRANSFER — from contract to freelancer
+        let token = usdc_client(&env);
+        token.transfer(
+            &env.current_contract_address(),
+            &freelancer,
+            &withdraw,
+        );
+
         bal.principal -= withdraw;
         bal.shares = bal.shares.saturating_sub(withdraw);
         bal.last_updated = env.ledger().timestamp();
 
         if bal.principal == 0 {
-            // Clear storage entry when fully withdrawn
             env.storage()
                 .persistent()
                 .remove(&DataKey::Savings(freelancer.clone()));
