@@ -2,7 +2,7 @@
   import { page } from '$app/state';
   import { dev } from '$app/environment';
   import { Button, Illustration, toast } from '$lib/components/ui';
-  import { OnboardingStep, StatusRing, SuccessMark, ProcessingSteps, PasskeyFlow, createMockAdapter } from '$lib/components/features/onboarding';
+  import { OnboardingStep, StatusRing, SuccessMark, ProcessingSteps, PasskeyFlow, createPasskeyAdapter, createMockAdapter } from '$lib/components/features/onboarding';
   import type { PasskeyMode } from '$lib/components/features/onboarding';
   import { routes } from '$lib/config/navigation';
   import FingerprintPattern from '@lucide/svelte/icons/fingerprint-pattern';
@@ -12,7 +12,8 @@
   const SUPPORT_HREF = 'mailto:support@amana.app';
 
   // Dev only: /welcome?simulate=cancel | network | unsupported previews the failure steps.
-  const flow = new PasskeyFlow(createMockAdapter(dev ? page.url.searchParams.get('simulate') : null));
+  const simulate = page.url.searchParams.get('simulate');
+  const flow = new PasskeyFlow(createPasskeyAdapter(simulate));
   const signin = $derived(flow.mode === 'signin');
 
   const copy = $derived({

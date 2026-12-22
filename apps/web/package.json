@@ -13,6 +13,7 @@
     "@sveltejs/adapter-auto": "^3.3.1",
     "@sveltejs/kit": "^2.15.0",
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@types/node": "^26.6.12",
     "svelte": "^5.16.0",
     "svelte-check": "^4.1.1",
     "typescript": "^5.7.2",
@@ -22,6 +23,8 @@
     "@fontsource/outfit": "^5.3.1",
     "@lucide/svelte": "^1.94.0",
     "@stellar/stellar-sdk": "^17.4.0",
+    "bindings": "file:./src/lib/stellar/bindings",
+    "buffer": "^6.0.3",
     "smart-account-kit": "^0.11.1"
   },
   "engines": {

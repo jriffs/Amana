@@ -1,3 +1,4 @@
+import { sampleUser } from '$lib/fixtures/sample';
 import { getKit } from '$lib/stellar/amanaClient';
 import { useLive } from '$lib/stellar/liveFlag';
 
@@ -23,9 +24,11 @@ export async function platformSupportsPasskeys(): Promise<boolean> {
 
 /** TODO(auth): replace with the Smart Account Kit adapter (create / connect a Passkey Smart Account).
  *  `simulate` (dev only, from ?simulate=) previews the failure states: cancel | network | unsupported. */
-/* export function createMockAdapter(simulate?: string | null): PasskeyAdapter {
+export function createMockAdapter(simulate?: string | null): PasskeyAdapter {
   return {
-    async isSupported() { return simulate !== 'unsupported'; },
+    async isSupported() {
+      return simulate !== 'unsupported';
+    },
     authenticate(_mode, signal) {
       return new Promise((resolve, reject) => {
         const t = setTimeout(() => {
@@ -33,12 +36,15 @@ export async function platformSupportsPasskeys(): Promise<boolean> {
           else if (simulate === 'network') reject(new PasskeyFailure('network'));
           else resolve({ device: sampleUser.device });
         }, 1400);
-        signal.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); });
+        signal.addEventListener('abort', () => {
+          clearTimeout(t);
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
       });
     }
   };
 }
- */
+
 
 export function createLiveAdapter(): PasskeyAdapter {
   const kit = getKit();
@@ -46,23 +52,29 @@ export function createLiveAdapter(): PasskeyAdapter {
     async isSupported() {
       return platformSupportsPasskeys();
     },
-    async authenticate(mode, signal) {
+    async authenticate(mode, _signal) {
       if (mode === 'create') {
-        const { contractId } = await kit.createWallet('Amana', 'freelancer', {
-          autoSubmit: true
-          // autoFund: true on testnet if kit supports it
-        });
-        return { device: 'Passkey · Smart Account' };
-      } else {
-        await kit.connectWallet?.() ?? kit.restoreSession();
+        await kit.createWallet('Amana', 'freelancer', { autoSubmit: true });
         return { device: 'Passkey · Smart Account' };
       }
+      // sign-in: silent restore, or prompt if none
+      let session = await kit.connectWallet();
+      if (!session) {
+        session = await kit.connectWallet({ prompt: true });
+      }
+      if (!session?.contractId) throw new PasskeyFailure('network');
+      return { device: 'Passkey · Smart Account' };
     }
   };
 }
 
+/** Factory used by the welcome page — pass simulate from the URL there. */
+export function createPasskeyAdapter(simulate?: string | null): PasskeyAdapter {
+  return useLive() ? createLiveAdapter() : createMockAdapter(simulate);
+}
+
 // In the welcome page / route that constructs PasskeyFlow:
-const adapter = useLive() ? createLiveAdapter() : createMockAdapter(simulate);
+// const adapter = useLive() ? createLiveAdapter() : createMockAdapter(simulate);
 
 /** Small state machine behind /welcome: idle → waiting → success | cancelled | unsupported | error. */
 export class PasskeyFlow {
