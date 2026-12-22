@@ -8,24 +8,25 @@ import {
   type SavingsBalance,
   type CreateInvoiceResult
 } from 'bindings';
+import { env } from '$env/dynamic/public';
 // Option is from the SDK, not re-exported by bindings:
 import type { Option } from '@stellar/stellar-sdk/contract';
 
-const RPC = import.meta.env.PUBLIC_STELLAR_RPC_URL as string;
+const RPC = env.PUBLIC_STELLAR_RPC_URL as string;
 const PASSPHRASE =
-  (import.meta.env.PUBLIC_STELLAR_NETWORK_PASSPHRASE as string) ||
+  env.PUBLIC_STELLAR_NETWORK_PASSPHRASE as string ||
   networks.testnet.networkPassphrase;
 const CORE_ID =
-  (import.meta.env.PUBLIC_AMANA_CORE_ID as string) || networks.testnet.contractId;
+  env.PUBLIC_AMANA_CORE_ID as string || networks.testnet.contractId;
 
 export function getKit() {
   return new SmartAccountKit({
     rpcUrl: RPC,
     networkPassphrase: PASSPHRASE,
-    accountWasmHash: import.meta.env.PUBLIC_ACCOUNT_WASM_HASH,
-    webauthnVerifierAddress: import.meta.env.PUBLIC_WEBAUTHN_VERIFIER,
+    accountWasmHash: env.PUBLIC_ACCOUNT_WASM_HASH,
+    webauthnVerifierAddress: env.PUBLIC_WEBAUTHN_VERIFIER || "auth",
     storage: new IndexedDBStorage(),
-    relayerUrl: import.meta.env.PUBLIC_RELAYER_URL || undefined
+    relayerUrl: env.PUBLIC_RELAYER_URL || '/api/relayer'
   });
 }
 
