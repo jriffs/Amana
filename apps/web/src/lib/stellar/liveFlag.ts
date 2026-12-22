@@ -1,0 +1,1 @@
+export const useLive = () => import.meta.env.PUBLIC_USE_LIVE_CONTRACT === 'true';

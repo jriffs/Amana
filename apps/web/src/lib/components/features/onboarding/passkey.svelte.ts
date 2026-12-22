@@ -1,4 +1,5 @@
-import { sampleUser } from '$lib/fixtures/sample';
+import { getKit } from '$lib/stellar/amanaClient';
+import { useLive } from '$lib/stellar/liveFlag';
 
 export type PasskeyMode = 'create' | 'signin';
 export type FlowStep = 'idle' | 'waiting' | 'success' | 'cancelled' | 'unsupported' | 'error';
@@ -22,7 +23,7 @@ export async function platformSupportsPasskeys(): Promise<boolean> {
 
 /** TODO(auth): replace with the Smart Account Kit adapter (create / connect a Passkey Smart Account).
  *  `simulate` (dev only, from ?simulate=) previews the failure states: cancel | network | unsupported. */
-export function createMockAdapter(simulate?: string | null): PasskeyAdapter {
+/* export function createMockAdapter(simulate?: string | null): PasskeyAdapter {
   return {
     async isSupported() { return simulate !== 'unsupported'; },
     authenticate(_mode, signal) {
@@ -37,6 +38,31 @@ export function createMockAdapter(simulate?: string | null): PasskeyAdapter {
     }
   };
 }
+ */
+
+export function createLiveAdapter(): PasskeyAdapter {
+  const kit = getKit();
+  return {
+    async isSupported() {
+      return platformSupportsPasskeys();
+    },
+    async authenticate(mode, signal) {
+      if (mode === 'create') {
+        const { contractId } = await kit.createWallet('Amana', 'freelancer', {
+          autoSubmit: true
+          // autoFund: true on testnet if kit supports it
+        });
+        return { device: 'Passkey · Smart Account' };
+      } else {
+        await kit.connectWallet?.() ?? kit.restoreSession();
+        return { device: 'Passkey · Smart Account' };
+      }
+    }
+  };
+}
+
+// In the welcome page / route that constructs PasskeyFlow:
+const adapter = useLive() ? createLiveAdapter() : createMockAdapter(simulate);
 
 /** Small state machine behind /welcome: idle → waiting → success | cancelled | unsupported | error. */
 export class PasskeyFlow {

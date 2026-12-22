@@ -6,7 +6,11 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, Address, Env, String};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger},
+    token::{Client as TokenClient, StellarAssetClient},
+    Address, Env, String,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -25,6 +29,33 @@ fn setup_owned() -> (Env, Address, Address, Address) {
     client.initialize(&admin, &usdc, &adapter);
 
     (env, admin, usdc, contract_id)
+}
+
+/// Registers AmanaCore + a Stellar Asset (USDC) and returns
+/// (env, admin, usdc_address, contract_id, token_admin).
+fn setup_with_token() -> (Env, Address, Address, Address, Address) {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+
+    // Register a Stellar Asset Contract (acts as USDC)
+    let usdc = env.register_stellar_asset_contract_v2(token_admin.clone());
+    let usdc_address = usdc.address();
+
+    let adapter = Address::generate(&env); // still mock adapter address
+    let contract_id = env.register_contract(None, AmanaCore);
+    let client = AmanaCoreClient::new(&env, &contract_id);
+    client.initialize(&admin, &usdc_address, &adapter);
+
+    (env, admin, usdc_address, contract_id, token_admin)
+}
+
+/// Mint `amount` of the test USDC to `to`.
+fn mint_usdc(env: &Env, usdc: &Address, token_admin: &Address, to: &Address, amount: i128) {
+    let sac = StellarAssetClient::new(env, usdc);
+    sac.mint(to, &amount);
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +194,7 @@ fn test_create_invoice_when_paused() {
 
 #[test]
 fn test_lifecycle_release_with_secret() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
@@ -177,6 +208,9 @@ fn test_lifecycle_release_with_secret() {
         &String::from_str(&env, "Milestone 1"),
         &None,
     );
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
 
     // Fund
     client.on_deposit(&created.muxed_id, &amount);
@@ -206,22 +240,34 @@ fn test_lifecycle_release_with_secret() {
     let sav = sav.unwrap();
     assert_eq!(sav.principal, expected_savings);
     assert_eq!(sav.freelancer, freelancer);
+
+    // After release, liquid portion should have left the contract
+    let token = TokenClient::new(&env, &usdc);
+    let liquid = amount - (amount * 2_000 / 10_000);
+    assert_eq!(token.balance(&freelancer), liquid);
 }
 
 #[test]
 fn test_release_secret_mismatch() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 2_000; // 20%
+
     let created = client.create_invoice(
         &freelancer,
-        &1_000_000_0,
-        &0,
-        &String::from_str(&env, "x"),
+        &amount,
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
-    client.on_deposit(&created.muxed_id, &1_000_000_0);
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
+
+    client.on_deposit(&created.muxed_id, &10_000_000_0);
 
     let bad_secret = BytesN::from_array(&env, &[0u8; 32]);
     let result = client.try_release_with_secret(&created.invoice_id, &bad_secret);
@@ -230,18 +276,25 @@ fn test_release_secret_mismatch() {
 
 #[test]
 fn test_release_secret_reuse_fails() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 2_000; // 20%
+
     let created = client.create_invoice(
         &freelancer,
-        &1_000_000_0,
-        &0,
-        &String::from_str(&env, "x"),
+        &amount,
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
-    client.on_deposit(&created.muxed_id, &1_000_000_0);
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
+
+    client.on_deposit(&created.muxed_id, &10_000_000_0);
     client.release_with_secret(&created.invoice_id, &created.claim_secret);
 
     // Second attempt with same secret must fail
@@ -251,17 +304,23 @@ fn test_release_secret_reuse_fails() {
 
 #[test]
 fn test_on_deposit_amount_mismatch() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 2_000; // 20%
+
     let created = client.create_invoice(
         &freelancer,
-        &1_000_000_0,
-        &0,
-        &String::from_str(&env, "x"),
+        &amount,
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
 
     let result = client.try_on_deposit(&created.muxed_id, &500_000_0);
     assert!(result.is_err());
@@ -269,18 +328,24 @@ fn test_on_deposit_amount_mismatch() {
 
 #[test]
 fn test_on_deposit_wrong_status() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 2_000; // 20%
+
     let created = client.create_invoice(
         &freelancer,
-        &1_000_000_0,
-        &0,
-        &String::from_str(&env, "x"),
+        &amount,
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
-    client.on_deposit(&created.muxed_id, &1_000_000_0);
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
+    client.on_deposit(&created.muxed_id, &10_000_000_0);
 
     // Second deposit on already-Funded invoice
     let result = client.try_on_deposit(&created.muxed_id, &1_000_000_0);
@@ -293,19 +358,24 @@ fn test_on_deposit_wrong_status() {
 
 #[test]
 fn test_lifecycle_claim_releaser() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
     let client_addr = Address::generate(&env);
 
-    let amount: i128 = 5_000_000_0;
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 1_000; // 10%
+
     let created = client.create_invoice(
         &freelancer,
         &amount,
-        &1_000, // 10% save
-        &String::from_str(&env, "API integration"),
-        &Some(client_addr.clone()),
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
+        &None,
     );
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
 
     client.on_deposit(&created.muxed_id, &amount);
 
@@ -322,20 +392,26 @@ fn test_lifecycle_claim_releaser() {
 
 #[test]
 fn test_claim_releaser_wrong_client() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
     let real_client = Address::generate(&env);
     let impostor = Address::generate(&env);
 
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 2_000; // 20%
+
     let created = client.create_invoice(
         &freelancer,
-        &1_000_000_0,
-        &0,
-        &String::from_str(&env, "x"),
+        &amount,
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &Some(real_client),
     );
-    client.on_deposit(&created.muxed_id, &1_000_000_0);
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
+    client.on_deposit(&created.muxed_id, &10_000_000_0);
 
     let result = client.try_claim_releaser(&created.invoice_id, &impostor);
     assert!(result.is_err());
@@ -366,18 +442,24 @@ fn test_cancel_created() {
 
 #[test]
 fn test_cancel_funded_fails() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 2_000; // 20%
+
     let created = client.create_invoice(
         &freelancer,
-        &1_000_000_0,
-        &0,
-        &String::from_str(&env, "x"),
+        &amount,
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
-    client.on_deposit(&created.muxed_id, &1_000_000_0);
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
+    client.on_deposit(&created.muxed_id, &10_000_000_0);
 
     let result = client.try_cancel_invoice(&created.invoice_id);
     assert!(result.is_err());
@@ -389,20 +471,23 @@ fn test_cancel_funded_fails() {
 
 #[test]
 fn test_withdraw_savings() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
-    let amount: i128 = 10_000_000_0;
+    let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 5_000; // 50%
 
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
-        &String::from_str(&env, "x"),
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
     client.on_deposit(&created.muxed_id, &amount);
     client.release_with_secret(&created.invoice_id, &created.claim_secret);
 
@@ -437,18 +522,23 @@ fn test_withdraw_savings_insufficient() {
 
 #[test]
 fn test_save_bps_zero() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
-    let amount: i128 = 1_000_000_0;
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 0; // 20%
+
     let created = client.create_invoice(
         &freelancer,
         &amount,
-        &0,
-        &String::from_str(&env, "x"),
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
     client.on_deposit(&created.muxed_id, &amount);
     client.release_with_secret(&created.invoice_id, &created.claim_secret);
 
@@ -458,21 +548,47 @@ fn test_save_bps_zero() {
 
 #[test]
 fn test_save_bps_full() {
-    let (env, _admin, _usdc, contract_id) = setup_owned();
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
-    let amount: i128 = 1_000_000_0;
+    let amount: i128 = 10_000_000_0; // 10 USDC
+    let save_bps: u32 = 10_000; // 20%
+
     let created = client.create_invoice(
         &freelancer,
         &amount,
-        &10_000,
-        &String::from_str(&env, "x"),
+        &save_bps,
+        &String::from_str(&env, "Milestone 1"),
         &None,
     );
+
+    // ★ Fund the contract with real USDC first
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
     client.on_deposit(&created.muxed_id, &amount);
     client.release_with_secret(&created.invoice_id, &created.claim_secret);
 
     let sav = client.get_savings(&freelancer).unwrap();
     assert_eq!(sav.principal, amount);
+}
+
+#[test]
+fn test_release_moves_usdc() {
+    let (env, _admin, usdc, contract_id, token_admin) = setup_with_token();
+    let client = AmanaCoreClient::new(&env, &contract_id);
+    let freelancer = Address::generate(&env);
+    let amount = 5_000_000_0i128; // 5 USDC
+    let save_bps = 0u32;          // 100 % liquid
+
+    let created = client.create_invoice(
+        &freelancer, &amount, &save_bps,
+        &String::from_str(&env, "x"), &None,
+    );
+    mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
+    client.on_deposit(&created.muxed_id, &amount);
+    client.release_with_secret(&created.invoice_id, &created.claim_secret);
+
+    let token = TokenClient::new(&env, &usdc);
+    assert_eq!(token.balance(&freelancer), amount);
+    assert_eq!(token.balance(&contract_id), 0);
 }
