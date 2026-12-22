@@ -1,22 +1,22 @@
-import {
-  Contract,
-  Address,
-  nativeToScVal,
-  scValToNative,
-  xdr,
-  rpc,
-  TransactionBuilder,
-  Networks,
-  BASE_FEE,
-  Operation
-} from '@stellar/stellar-sdk';
+import { Buffer } from 'buffer';
 import { SmartAccountKit, IndexedDBStorage } from 'smart-account-kit';
+import {
+  Client,
+  networks,
+  type Config,
+  type Invoice,
+  type SavingsBalance,
+  type CreateInvoiceResult
+} from 'bindings';
+// Option is from the SDK, not re-exported by bindings:
+import type { Option } from '@stellar/stellar-sdk/contract';
 
-const RPC = import.meta.env.PUBLIC_STELLAR_RPC_URL;
-const PASSPHRASE = import.meta.env.PUBLIC_STELLAR_NETWORK_PASSPHRASE;
-const CORE_ID = import.meta.env.PUBLIC_AMANA_CORE_ID as string;
-
-export const server = new rpc.Server(RPC, { allowHttp: RPC.startsWith('http://') });
+const RPC = import.meta.env.PUBLIC_STELLAR_RPC_URL as string;
+const PASSPHRASE =
+  (import.meta.env.PUBLIC_STELLAR_NETWORK_PASSPHRASE as string) ||
+  networks.testnet.networkPassphrase;
+const CORE_ID =
+  (import.meta.env.PUBLIC_AMANA_CORE_ID as string) || networks.testnet.contractId;
 
 export function getKit() {
   return new SmartAccountKit({
@@ -29,126 +29,128 @@ export function getKit() {
   });
 }
 
-/** Read-only helper: call a view method and decode result */
-export async function callView<T>(fn: string, args: xdr.ScVal[] = []): Promise<T> {
-  const contract = new Contract(CORE_ID);
-  const account = await server.getAccount('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'); // dummy for sim
-  // Prefer simulateTransaction for pure views
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: PASSPHRASE
-  })
-    .addOperation(contract.call(fn, ...args))
-    .setTimeout(30)
-    .build();
+/* export async function getFreelancerAddress(opts?: { prompt?: boolean }): Promise<string> {
+  const kit = getKit();
+  const session = await kit.connectWallet(opts?.prompt ? { prompt: true } : undefined);
+  if (!session?.contractId) throw new Error('Passkey smart account not connected');
+  return session.contractId;
+} */
 
-  const sim = await server.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim) || !rpc.Api.isSimulationSuccess(sim)) {
-    throw new Error(`View ${fn} failed: ${JSON.stringify(sim)}`);
+function viewClient() {
+  return new Client({
+    contractId: CORE_ID,
+    networkPassphrase: PASSPHRASE,
+    rpcUrl: RPC
+  });
+}
+
+function unwrapResult<T>(r: unknown): T {
+  if (r && typeof r === 'object') {
+    const o = r as Record<string, unknown>;
+    if (typeof o.unwrap === 'function') return (o.unwrap as () => T)();
+    if ('ok' in o) return o.ok as T;
+    if ('_ok' in o) return o._ok as T;
   }
-  const retval = sim.result?.retval;
-  if (!retval) throw new Error(`No retval for ${fn}`);
-  return scValToNative(retval) as T;
+  return r as T;
+}
+
+function unwrapOption<T>(r: unknown): T | null {
+  if (r == null) return null;
+  if (typeof r === 'object' && r !== null && 'tag' in r) {
+    const o = r as { tag: string; values?: readonly [T] };
+    return o.tag === 'Some' && o.values ? o.values[0] : null;
+  }
+  return r as T;
 }
 
 // ---------- Views ----------
 
-export async function getConfig() {
-  return callView<{
-    usdc: string;
-    yield_adapter: string;
-    next_invoice_id: bigint | number;
-    admin: string;
-    paused: boolean;
-  }>('get_config');
+export async function getConfig(): Promise<Config> {
+  const tx = await viewClient().get_config();
+  return tx.result as Config;
 }
 
-export async function getInvoice(id: number | bigint) {
-  return callView<any>('get_invoice', [nativeToScVal(id, { type: 'u64' })]);
+export async function getInvoice(id: number | bigint): Promise<Invoice> {
+  const tx = await viewClient().get_invoice({ invoice_id: BigInt(id) });
+  return unwrapResult<Invoice>(tx.result);
 }
 
-export async function getSavings(freelancer: string) {
-  return callView<any | null>('get_savings', [nativeToScVal(freelancer, { type: 'address' })]);
+export async function getSavings(freelancer: string): Promise<SavingsBalance | null> {
+  const tx = await viewClient().get_savings({ freelancer });
+  return unwrapOption<SavingsBalance>(tx.result);
 }
 
-export async function getInvoiceIdByMuxed(muxedId: number | bigint) {
-  return callView<number | bigint | null>('get_invoice_id_by_muxed', [
-    nativeToScVal(muxedId, { type: 'u64' })
-  ]);
+export async function getInvoiceIdByMuxed(muxedId: number | bigint): Promise<bigint | null> {
+  const tx = await viewClient().get_invoice_id_by_muxed({ muxed_id: BigInt(muxedId) });
+  return unwrapOption<bigint>(tx.result);
 }
 
-// ---------- Writes via Smart Account Kit ----------
+// ---------- Writes ----------
 
-/** create_invoice → returns { invoice_id, claim_secret, muxed_id } */
 export async function createInvoiceOnChain(params: {
-  freelancer: string; // smart account contract ID (C...)
-  amount: bigint;     // 7-decimal stroops-style (e.g. 10_0000000n = 10 USDC)
-  saveBps: number;    // 0–10000
+  freelancer: string;
+  amount: bigint;
+  saveBps: number;
   description: string;
   client?: string | null;
-}) {
+}): Promise<{ invoiceId: number; claimSecret: Uint8Array | string; muxedId: number }> {
   const kit = getKit();
-  // Ensure session restored / connected
-  const restored = await kit.restoreSession?.();
-  if (!restored && !kit.getAddress?.()) {
-    throw new Error('Passkey smart account not connected');
-  }
+  await getFreelancerAddress(); // ensure session
 
-  const args = [
-    nativeToScVal(params.freelancer, { type: 'address' }),
-    nativeToScVal(params.amount, { type: 'i128' }),
-    nativeToScVal(params.saveBps, { type: 'u32' }),
-    nativeToScVal(params.description, { type: 'string' }),
-    params.client
-      ? nativeToScVal(params.client, { type: 'address' }) // Some(Address)
-      : nativeToScVal(null) // None — adjust to match your binding style if needed
-  ];
+  const clientOpt: Option<string> = params.client ?? undefined; // None
 
-  // Kit builds + signs (Passkey) + submits (relayer if configured)
-  const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', args, {
-    // autoSubmit: true is typical
-  });
+  const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', [
+    params.freelancer,
+    params.amount,
+    params.saveBps,
+    params.description,
+    clientOpt
+  ]);
 
-  // Parse return value from result (kit returns simulation / events / returnValue)
-  // Shape depends on kit version; adjust decoding if needed:
-  const ret = result.returnValue ?? result.result ?? result;
-  const native = typeof ret === 'object' && ret._value !== undefined
-    ? scValToNative(ret)
-    : ret;
+  const ret = (result as any).returnValue ?? (result as any).result ?? result;
+  const native = ret as CreateInvoiceResult | any;
 
   return {
-    invoiceId: Number(native.invoice_id ?? native[0]),
-    claimSecret: native.claim_secret ?? native[1], // BytesN<32> → Uint8Array or hex
-    muxedId: Number(native.muxed_id ?? native[2])
+    invoiceId: Number(native.invoice_id ?? native.invoiceId ?? native[0]),
+    claimSecret: native.claim_secret ?? native.claimSecret ?? native[1],
+    muxedId: Number(native.muxed_id ?? native.muxedId ?? native[2])
   };
 }
 
 export async function cancelInvoiceOnChain(invoiceId: number | bigint) {
   const kit = getKit();
-  await kit.executeAndSubmit(CORE_ID, 'cancel_invoice', [
-    nativeToScVal(invoiceId, { type: 'u64' })
-  ]);
+  await getFreelancerAddress();
+  await kit.executeAndSubmit(CORE_ID, 'cancel_invoice', [BigInt(invoiceId)]);
 }
 
 export async function withdrawSavingsOnChain(freelancer: string, amount: bigint) {
   const kit = getKit();
-  await kit.executeAndSubmit(CORE_ID, 'withdraw_savings', [
-    nativeToScVal(freelancer, { type: 'address' }),
-    nativeToScVal(amount, { type: 'i128' })
+  await getFreelancerAddress();
+  await kit.executeAndSubmit(CORE_ID, 'withdraw_savings', [freelancer, amount]);
+}
+
+export async function releaseWithSecretOnChain(
+  invoiceId: number | bigint,
+  claimSecret: Uint8Array | string
+) {
+  const kit = getKit();
+  const secretBuf =
+    typeof claimSecret === 'string'
+      ? Buffer.from(claimSecret.replace(/^0x/, ''), 'hex')
+      : Buffer.from(claimSecret);
+
+  await kit.executeAndSubmit(CORE_ID, 'release_with_secret', [
+    BigInt(invoiceId),
+    secretBuf
   ]);
 }
 
-/** Release with one-time secret (no Passkey auth required on contract) */
-export async function releaseWithSecretOnChain(invoiceId: number | bigint, claimSecret: Uint8Array | string) {
-  // Can be submitted by any account / relayer; for demo use kit or a simple key
+/** Silent restore or prompt. Returns C... contract id of the Passkey smart account. */
+export async function getFreelancerAddress(opts?: { prompt?: boolean }): Promise<string> {
   const kit = getKit();
-  const secretScVal =
-    typeof claimSecret === 'string'
-      ? nativeToScVal(Buffer.from(claimSecret.replace(/^0x/, ''), 'hex'), { type: 'bytes' })
-      : nativeToScVal(Buffer.from(claimSecret), { type: 'bytes' });
-
-  await kit.executeAndSubmit(CORE_ID, 'release_with_secret', [
-    nativeToScVal(invoiceId, { type: 'u64' }),
-    secretScVal
-  ]);
+  const session = await kit.connectWallet(opts?.prompt ? { prompt: true } : undefined);
+  if (!session?.contractId) {
+    throw new Error('Passkey smart account not connected');
+  }
+  return session.contractId;
 }

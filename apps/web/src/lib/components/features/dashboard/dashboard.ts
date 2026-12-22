@@ -1,20 +1,40 @@
 import type { Invoice } from '$lib/types';
 import { sampleBalances, sampleInvoices } from '$lib/fixtures/sample';
+import { useLive } from '$lib/stellar/liveFlag';
+import { getKit, getSavings, getFreelancerAddress } from '$lib/stellar/amanaClient';
+import { loadInvoices } from '$lib/components/features/invoices/invoices';
+import { fromContractAmount } from '$lib/stellar/mapInvoice';
 
 export interface DashboardData {
   balances: { liquid: number; savings: number; savingsYield: number; lifetimeYield: number };
   invoices: Invoice[];
 }
 
-/** Dev only: /dashboard?state=empty | error | slow previews those states. */
 export type Simulate = 'empty' | 'error' | 'slow' | null | undefined;
 
-/** TODO(api): replace with the real indexer / contract reads. Uses the design sample content for now. */
 export async function loadDashboard(simulate?: Simulate): Promise<DashboardData> {
-  await new Promise((r) => setTimeout(r, simulate === 'slow' ? 4000 : 600));
-  if (simulate === 'error') throw new Error('Could not load the dashboard');
-  if (simulate === 'empty') return { balances: { liquid: 0, savings: 0, savingsYield: 0, lifetimeYield: 0 }, invoices: [] };
-  return { balances: sampleBalances, invoices: sampleInvoices };
+  if (!useLive() || simulate) {
+    await new Promise((r) => setTimeout(r, simulate === 'slow' ? 4000 : 600));
+    if (simulate === 'error') throw new Error('Could not load the dashboard');
+    if (simulate === 'empty') {
+      return { balances: { liquid: 0, savings: 0, savingsYield: 0, lifetimeYield: 0 }, invoices: [] };
+    }
+    return { balances: sampleBalances, invoices: sampleInvoices };
+  }
+
+  const freelancer = await getFreelancerAddress();
+  const [invoices, savingsRaw] = await Promise.all([
+    loadInvoices(),
+    getSavings(freelancer)
+  ]);
+
+  const principal =
+    savingsRaw?.principal != null ? fromContractAmount(savingsRaw.principal) : 0;
+
+  return {
+    balances: { liquid: 0, savings: principal, savingsYield: 0, lifetimeYield: 0 },
+    invoices
+  };
 }
 
 /** Created and Funded invoices are "active". */

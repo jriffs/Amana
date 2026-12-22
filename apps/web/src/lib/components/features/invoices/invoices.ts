@@ -12,8 +12,6 @@ export type InvoiceDetail = Invoice & { payLink: string; claimSecret?: string };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /** Hackathon list strategy: walk 1..next_invoice_id via get_invoice.
  *  Replace with indexer (Phase B) later. Filter by freelancer client-side if needed. */
 export async function loadInvoices(simulate?: string | null): Promise<Invoice[]> {

@@ -36,3 +36,7 @@ export function toContractAmount(human: number): bigint {
 export function toSaveBps(pct: number): number {
   return Math.round(pct * 100); // 20% → 2000
 }
+
+export function fromContractAmount(raw: bigint | number | string): number {
+  return Number(raw) / 10_000_000;
+}
