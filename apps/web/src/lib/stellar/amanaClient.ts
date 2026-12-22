@@ -145,6 +145,18 @@ export async function releaseWithSecretOnChain(
   ]);
 }
 
+export async function claimReleaserOnChain(
+  invoiceId: number | bigint,
+  client: string
+) {
+  const kit = getKit();
+  // Client must be the Passkey smart account that is claiming releaser role
+  await kit.executeAndSubmit(CORE_ID, 'claim_releaser', [
+    BigInt(invoiceId),
+    client
+  ]);
+}
+
 /** Silent restore or prompt. Returns C... contract id of the Passkey smart account. */
 export async function getFreelancerAddress(opts?: { prompt?: boolean }): Promise<string> {
   const kit = getKit();

@@ -4,6 +4,7 @@ import { toContractAmount, toSaveBps } from '$lib/stellar/mapInvoice';
 import { routes } from '$lib/config/navigation';
 import { sampleClaimSecret } from '$lib/fixtures/sample';
 import { Buffer } from 'buffer';
+import { log } from 'console';
 
 export interface InvoiceDraft { amount: string; saveRatio: number; description: string; clientNote: string }
 export interface CreatedInvoice { id: string; amount: number; saveRatio: number; description?: string; clientNote?: string; payLink: string; claimSecret: string }
