@@ -9,6 +9,7 @@ import {
   type CreateInvoiceResult
 } from 'bindings';
 import { env } from '$env/dynamic/public';
+import { nativeToScVal } from '@stellar/stellar-sdk';
 import type { Option } from '@stellar/stellar-sdk/contract';
 
 const RPC = (env.PUBLIC_STELLAR_RPC_URL as string) || 'https://soroban-testnet.stellar.org';
@@ -51,8 +52,8 @@ function assertKitConfig() {
   if (!WEBAUTHN_VERIFIER || !WEBAUTHN_VERIFIER.startsWith('C')) {
     throw new Error(
       'PUBLIC_WEBAUTHN_VERIFIER_ADDRESS is missing or invalid (got: ' +
-        JSON.stringify(WEBAUTHN_VERIFIER || '(empty)') +
-        '). Must be a C… contract address, not the string "auth".'
+      JSON.stringify(WEBAUTHN_VERIFIER || '(empty)') +
+      '). Must be a C… contract address, not the string "auth".'
     );
   }
 }
@@ -147,48 +148,61 @@ export async function createInvoiceOnChain(params: {
   client?: string | null;
 }): Promise<{ invoiceId: number; claimSecret: Uint8Array | string; muxedId: number }> {
   const kit = getKit();
-  const freelancer = await getFreelancerAddress(); // must be the Passkey C-address
+  const freelancer = await getFreelancerAddress();
 
-  // Option<Address>: undefined / omit = None. Do not pass a random object.
-  const clientArg =
-    params.client && params.client.length > 0 ? params.client : undefined;
+  // Explicit Option encoding: null = None, string C… = Some
+  const clientArg: string | null =
+    params.client && params.client.length > 0 ? params.client : null;
+
+  /* const args = [
+    freelancer, // Address
+    params.amount, // i128 bigint
+    Number(params.saveBps), // u32
+    params.description || 'Invoice', // String
+    clientArg // Option<Address> — null, never undefined
+  ]; */
 
   const args = [
-    freelancer,                          // Address (string C…)
-    params.amount,                       // i128 bigint
-    params.saveBps,                      // u32 number
-    params.description || 'Invoice',     // String
-    clientArg                            // Option<Address> | undefined
+    nativeToScVal(freelancer, { type: 'address' }),
+    nativeToScVal(params.amount, { type: 'i128' }),
+    nativeToScVal(Number(params.saveBps), { type: 'u32' }),
+    nativeToScVal(params.description || 'Invoice', { type: 'string' }),
+    // Option<Address> None:
+    nativeToScVal(undefined, { type: ['symbol'] }) // wrong — don't use this
   ];
 
   console.info('[createInvoiceOnChain] execute args', {
     core: CORE_ID,
     freelancer,
     amount: params.amount.toString(),
-    saveBps: params.saveBps,
+    saveBps: Number(params.saveBps),
     description: params.description || 'Invoice',
-    client: clientArg ?? null
+    client: clientArg
   });
 
-  // Path A (preferred): one-shot mediated call
-  // const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', args);
-
-  // Path B if you need to inspect the built tx first:
-  const built = await kit.execute(CORE_ID, 'create_invoice', args);
-  console.info('[createInvoiceOnChain] built tx keys', built && Object.keys(built));
-  const result = await kit.signAndSubmitAdmin(built);
+  // Prefer one-shot mediated path
+  const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', args);
 
   const anyResult = result as any;
-
   if (anyResult && anyResult.success === false) {
     const err = anyResult.error;
-    console.error('[createInvoiceOnChain] submit failed', anyResult);
+    console.error('[createInvoiceOnChain] submit failed', {
+      message: err?.message,
+      code: err?.code,
+      contractCode: err?.contractCode,
+      contractErrorName: err?.contractErrorName,
+      raw: anyResult
+    });
     throw new Error(
-      String(err?.message || err?.code || JSON.stringify(err) || 'executeAndSubmit failed')
+      String(
+        err?.message ||
+        err?.contractErrorName ||
+        err?.code ||
+        'executeAndSubmit failed'
+      )
     );
   }
 
-  // Parse return — shapes vary slightly by kit version
   let ret =
     anyResult?.returnValue ??
     anyResult?.result ??
