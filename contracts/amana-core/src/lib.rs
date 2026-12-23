@@ -156,6 +156,10 @@ fn usdc_client(env: &Env) -> token::Client {
     token::Client::new(env, &config.usdc)
 }
 
+fn bump_persistent(env: &Env, key: &DataKey) {
+    env.storage().persistent().extend_ttl(key, 1000, 518400); // ~30 days
+}
+
 // ---------------------------------------------------------------------------
 // Contract
 // ---------------------------------------------------------------------------
@@ -251,8 +255,9 @@ impl AmanaCore {
         };
 
         storage::set_invoice(&env, &invoice);
-        storage::set_claim_hash(&env, &claim_hash, invoice_id);
+        // storage::set_claim_hash(&env, &claim_hash, invoice_id);
         storage::set_muxed_mapping(&env, muxed_id, invoice_id);
+        bump_persistent(&env, &DataKey::Invoice(invoice_id));
 
         config.next_invoice_id = invoice_id + 1;
         set_config(&env, &config);
