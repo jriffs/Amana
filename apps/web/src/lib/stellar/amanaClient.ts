@@ -9,33 +9,80 @@ import {
   type CreateInvoiceResult
 } from 'bindings';
 import { env } from '$env/dynamic/public';
-// Option is from the SDK, not re-exported by bindings:
 import type { Option } from '@stellar/stellar-sdk/contract';
 
-const RPC = env.PUBLIC_STELLAR_RPC_URL as string;
+const RPC = (env.PUBLIC_STELLAR_RPC_URL as string) || 'https://soroban-testnet.stellar.org';
 const PASSPHRASE =
-  env.PUBLIC_STELLAR_NETWORK_PASSPHRASE as string ||
+  (env.PUBLIC_STELLAR_NETWORK_PASSPHRASE as string) ||
   networks.testnet.networkPassphrase;
 const CORE_ID =
-  env.PUBLIC_AMANA_CORE_ID as string || networks.testnet.contractId;
+  (env.PUBLIC_AMANA_CORE_ID as string) || networks.testnet.contractId;
 
-export function getKit() {
-  return new SmartAccountKit({
-    rpcUrl: RPC,
-    networkPassphrase: PASSPHRASE,
-    accountWasmHash: env.PUBLIC_ACCOUNT_WASM_HASH,
-    webauthnVerifierAddress: env.PUBLIC_WEBAUTHN_VERIFIER || "auth",
-    storage: new IndexedDBStorage(),
-    relayerUrl: env.PUBLIC_RELAYER_URL || '/api/relayer'
-  });
+/** stellar-accounts v0.8.0 + prior builds accepted for connect/sign */
+const ACCOUNT_WASM_HASH =
+  (env.PUBLIC_ACCOUNT_WASM_HASH as string) ||
+  'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1';
+
+const WEBAUTHN_VERIFIER =
+  (env.PUBLIC_WEBAUTHN_VERIFIER_ADDRESS as string) ||
+  (env.PUBLIC_WEBAUTHN_VERIFIER as string) || // legacy alias
+  '';
+
+const RELAYER_URL = (env.PUBLIC_RELAYER_URL as string) || '/api/relayer';
+
+const NATIVE_TOKEN =
+  (env.PUBLIC_NATIVE_TOKEN_CONTRACT as string) ||
+  'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+const ACCEPTED_WASM_HASHES = [
+  'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1', // v0.8.0
+  '203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f', // v0.7.3
+  '1b5f4534a76322da2ad7c745f6900857a6802b0ca79850c35a03561df997785a'  // older
+];
+
+let kitSingleton: SmartAccountKit | null = null;
+
+function assertKitConfig() {
+  if (!ACCOUNT_WASM_HASH || ACCOUNT_WASM_HASH.length < 60) {
+    throw new Error(
+      'PUBLIC_ACCOUNT_WASM_HASH is missing or invalid. Set it in apps/web/.env'
+    );
+  }
+  if (!WEBAUTHN_VERIFIER || !WEBAUTHN_VERIFIER.startsWith('C')) {
+    throw new Error(
+      'PUBLIC_WEBAUTHN_VERIFIER_ADDRESS is missing or invalid (got: ' +
+        JSON.stringify(WEBAUTHN_VERIFIER || '(empty)') +
+        '). Must be a C… contract address, not the string "auth".'
+    );
+  }
 }
 
-/* export async function getFreelancerAddress(opts?: { prompt?: boolean }): Promise<string> {
-  const kit = getKit();
-  const session = await kit.connectWallet(opts?.prompt ? { prompt: true } : undefined);
-  if (!session?.contractId) throw new Error('Passkey smart account not connected');
-  return session.contractId;
-} */
+/** Singleton Smart Account Kit. Safe to call from browser only. */
+export function getKit(): SmartAccountKit {
+  if (typeof window === 'undefined') {
+    throw new Error('SmartAccountKit is browser-only');
+  }
+  if (!kitSingleton) {
+    assertKitConfig();
+    kitSingleton = new SmartAccountKit({
+      rpcUrl: RPC,
+      networkPassphrase: PASSPHRASE,
+      accountWasmHash: ACCOUNT_WASM_HASH,
+      acceptedWasmHashes: ACCEPTED_WASM_HASHES,
+      acceptedBirthWasmHashes: [ACCOUNT_WASM_HASH],
+      webauthnVerifierAddress: WEBAUTHN_VERIFIER,
+      storage: new IndexedDBStorage(),
+      relayerUrl: RELAYER_URL,
+      rpName: 'Amana',
+      sessionExpiryMs: 7 * 24 * 60 * 60 * 1000
+    });
+  }
+  return kitSingleton;
+}
+
+export function getNativeTokenContract(): string {
+  return NATIVE_TOKEN;
+}
 
 function viewClient() {
   return new Client({
@@ -88,6 +135,10 @@ export async function getInvoiceIdByMuxed(muxedId: number | bigint): Promise<big
 
 // ---------- Writes ----------
 
+/**
+ * Create invoice on-chain via Passkey smart account.
+ * Uses bindings for correct XDR encoding, kit for auth + fee sponsorship.
+ */
 export async function createInvoiceOnChain(params: {
   freelancer: string;
   amount: bigint;
@@ -96,25 +147,106 @@ export async function createInvoiceOnChain(params: {
   client?: string | null;
 }): Promise<{ invoiceId: number; claimSecret: Uint8Array | string; muxedId: number }> {
   const kit = getKit();
-  await getFreelancerAddress(); // ensure session
+  const freelancer = await getFreelancerAddress(); // C… of the Passkey account
 
-  const clientOpt: Option<string> = params.client ?? undefined; // None
+  // Named args — matches generated bindings signature exactly
+  // client: Option<string> → omit / undefined = None
+  const clientArg =
+    params.client && params.client.length > 0 ? params.client : undefined;
 
-  const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', [
-    params.freelancer,
-    params.amount,
-    params.saveBps,
-    params.description,
-    clientOpt
-  ]);
+  const amana = new Client({
+    contractId: CORE_ID,
+    networkPassphrase: PASSPHRASE,
+    rpcUrl: RPC,
+    // Public key / auth is handled by the kit after we assemble
+  });
 
-  const ret = (result as any).returnValue ?? (result as any).result ?? result;
-  const native = ret as CreateInvoiceResult | any;
+  console.info('[createInvoiceOnChain] building', {
+    core: CORE_ID,
+    freelancer,
+    amount: params.amount.toString(),
+    saveBps: params.saveBps,
+    description: params.description,
+    client: clientArg ?? null
+  });
+
+  // 1) Assemble + simulate with correct types (bindings does Option/String/i128)
+  const assembled = await amana.create_invoice(
+    {
+      freelancer,
+      amount: params.amount,
+      save_bps: params.saveBps,
+      description: params.description || 'Invoice',
+      client: clientArg // undefined = None
+    },
+    {
+      // Simulation needs a source; kit will replace auth/sign
+      fee: "1000000"
+    }
+  );
+
+  // If simulation already failed at this stage, surface it
+  if ((assembled as any).simulation?.error) {
+    console.error('[createInvoiceOnChain] assemble sim error', (assembled as any).simulation);
+    throw new Error(
+      `Simulation failed while building create_invoice: ${JSON.stringify((assembled as any).simulation.error)}`
+    );
+  }
+
+  // 2) Sign auth entries (passkey) + submit via relayer
+  // Prefer signAndSubmit when you already have an AssembledTransaction
+  const result = await kit.signAndSubmit(assembled as any);
+
+  const anyResult = result as any;
+  if (anyResult && anyResult.success === false) {
+    const err = anyResult.error;
+    const msg =
+      (err && (err.message || err.code || JSON.stringify(err))) ||
+      'signAndSubmit failed';
+    console.error('[createInvoiceOnChain] submit failed', anyResult);
+    throw new Error(String(msg));
+  }
+
+  // 3) Return value from simulation / success payload
+  // Bindings Result type: often { result: { unwrap() } } or raw CreateInvoiceResult
+  let ret: any =
+    anyResult?.returnValue ??
+    anyResult?.result ??
+    (assembled as any).result ??
+    null;
+
+  // Unwrap Result<CreateInvoiceResult> if present
+  if (ret && typeof ret === 'object') {
+    if (typeof ret.unwrap === 'function') {
+      try {
+        ret = ret.unwrap();
+      } catch (e) {
+        console.error('[createInvoiceOnChain] Result.unwrap failed', e);
+        throw new Error('create_invoice returned Err — check contract state / auth');
+      }
+    } else if ('ok' in ret) {
+      ret = ret.ok;
+    } else if ('_ok' in ret) {
+      ret = ret._ok;
+    }
+  }
+
+  console.info('[createInvoiceOnChain] parsed return', ret);
+
+  const invoiceId = Number(ret?.invoice_id ?? ret?.invoiceId);
+  const claimSecret = ret?.claim_secret ?? ret?.claimSecret;
+  const muxedId = Number(ret?.muxed_id ?? ret?.muxedId ?? invoiceId);
+
+  if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
+    throw new Error(
+      'Tx may have succeeded but return value could not be parsed. See console raw return.'
+    );
+  }
 
   return {
-    invoiceId: Number(native.invoice_id ?? native.invoiceId ?? native[0]),
-    claimSecret: native.claim_secret ?? native.claimSecret ?? native[1],
-    muxedId: Number(native.muxed_id ?? native.muxedId ?? native[2])
+    invoiceId,
+    claimSecret: claimSecret ?? new Uint8Array(32),
+    muxedId: Number.isFinite(muxedId) && muxedId > 0 ? muxedId : invoiceId
   };
 }
 
@@ -146,19 +278,12 @@ export async function releaseWithSecretOnChain(
   ]);
 }
 
-export async function claimReleaserOnChain(
-  invoiceId: number | bigint,
-  client: string
-) {
+export async function claimReleaserOnChain(invoiceId: number | bigint, client: string) {
   const kit = getKit();
-  // Client must be the Passkey smart account that is claiming releaser role
-  await kit.executeAndSubmit(CORE_ID, 'claim_releaser', [
-    BigInt(invoiceId),
-    client
-  ]);
+  await kit.executeAndSubmit(CORE_ID, 'claim_releaser', [BigInt(invoiceId), client]);
 }
 
-/** Silent restore or prompt. Returns C... contract id of the Passkey smart account. */
+/** Silent restore or prompt. Returns C… contract id of the Passkey smart account. */
 export async function getFreelancerAddress(opts?: { prompt?: boolean }): Promise<string> {
   const kit = getKit();
   const session = await kit.connectWallet(opts?.prompt ? { prompt: true } : undefined);

@@ -87,6 +87,9 @@
   {:else}
     <OnboardingStep title="We couldn’t connect" description={copy.errorBody}>
       {#snippet art()}<Illustration name="error" />{/snippet}
+      {#if flow.lastError}
+        <p class="prompt" role="status">{flow.lastError}</p>
+      {/if}
       {#snippet actions()}
         <Button size="lg" fullWidth onclick={() => flow.retry()}>Retry</Button>
         <Button size="lg" fullWidth variant="ghost" href={SUPPORT_HREF}>Contact support</Button>
