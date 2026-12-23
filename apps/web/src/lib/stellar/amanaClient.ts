@@ -147,82 +147,61 @@ export async function createInvoiceOnChain(params: {
   client?: string | null;
 }): Promise<{ invoiceId: number; claimSecret: Uint8Array | string; muxedId: number }> {
   const kit = getKit();
-  const freelancer = await getFreelancerAddress(); // C… of the Passkey account
+  const freelancer = await getFreelancerAddress(); // must be the Passkey C-address
 
-  // Named args — matches generated bindings signature exactly
-  // client: Option<string> → omit / undefined = None
+  // Option<Address>: undefined / omit = None. Do not pass a random object.
   const clientArg =
     params.client && params.client.length > 0 ? params.client : undefined;
 
-  const amana = new Client({
-    contractId: CORE_ID,
-    networkPassphrase: PASSPHRASE,
-    rpcUrl: RPC,
-    // Public key / auth is handled by the kit after we assemble
-  });
+  const args = [
+    freelancer,                          // Address (string C…)
+    params.amount,                       // i128 bigint
+    params.saveBps,                      // u32 number
+    params.description || 'Invoice',     // String
+    clientArg                            // Option<Address> | undefined
+  ];
 
-  console.info('[createInvoiceOnChain] building', {
+  console.info('[createInvoiceOnChain] execute args', {
     core: CORE_ID,
     freelancer,
     amount: params.amount.toString(),
     saveBps: params.saveBps,
-    description: params.description,
+    description: params.description || 'Invoice',
     client: clientArg ?? null
   });
 
-  // 1) Assemble + simulate with correct types (bindings does Option/String/i128)
-  const assembled = await amana.create_invoice(
-    {
-      freelancer,
-      amount: params.amount,
-      save_bps: params.saveBps,
-      description: params.description || 'Invoice',
-      client: clientArg // undefined = None
-    },
-    {
-      // Simulation needs a source; kit will replace auth/sign
-      fee: "1000000"
-    }
-  );
+  // Path A (preferred): one-shot mediated call
+  // const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', args);
 
-  // If simulation already failed at this stage, surface it
-  if ((assembled as any).simulation?.error) {
-    console.error('[createInvoiceOnChain] assemble sim error', (assembled as any).simulation);
+  // Path B if you need to inspect the built tx first:
+  const built = await kit.execute(CORE_ID, 'create_invoice', args);
+  console.info('[createInvoiceOnChain] built tx keys', built && Object.keys(built));
+  const result = await kit.signAndSubmitAdmin(built);
+
+  const anyResult = result as any;
+
+  if (anyResult && anyResult.success === false) {
+    const err = anyResult.error;
+    console.error('[createInvoiceOnChain] submit failed', anyResult);
     throw new Error(
-      `Simulation failed while building create_invoice: ${JSON.stringify((assembled as any).simulation.error)}`
+      String(err?.message || err?.code || JSON.stringify(err) || 'executeAndSubmit failed')
     );
   }
 
-  // 2) Sign auth entries (passkey) + submit via relayer
-  // Prefer signAndSubmit when you already have an AssembledTransaction
-  const result = await kit.signAndSubmit(assembled as any);
-
-  const anyResult = result as any;
-  if (anyResult && anyResult.success === false) {
-    const err = anyResult.error;
-    const msg =
-      (err && (err.message || err.code || JSON.stringify(err))) ||
-      'signAndSubmit failed';
-    console.error('[createInvoiceOnChain] submit failed', anyResult);
-    throw new Error(String(msg));
-  }
-
-  // 3) Return value from simulation / success payload
-  // Bindings Result type: often { result: { unwrap() } } or raw CreateInvoiceResult
-  let ret: any =
+  // Parse return — shapes vary slightly by kit version
+  let ret =
     anyResult?.returnValue ??
     anyResult?.result ??
-    (assembled as any).result ??
+    anyResult?.value ??
     null;
 
-  // Unwrap Result<CreateInvoiceResult> if present
   if (ret && typeof ret === 'object') {
     if (typeof ret.unwrap === 'function') {
       try {
         ret = ret.unwrap();
       } catch (e) {
-        console.error('[createInvoiceOnChain] Result.unwrap failed', e);
-        throw new Error('create_invoice returned Err — check contract state / auth');
+        console.error('[createInvoiceOnChain] Result.unwrap failed', e, ret);
+        throw new Error('create_invoice returned Err from contract');
       }
     } else if ('ok' in ret) {
       ret = ret.ok;
@@ -231,7 +210,7 @@ export async function createInvoiceOnChain(params: {
     }
   }
 
-  console.info('[createInvoiceOnChain] parsed return', ret);
+  console.info('[createInvoiceOnChain] return', ret);
 
   const invoiceId = Number(ret?.invoice_id ?? ret?.invoiceId);
   const claimSecret = ret?.claim_secret ?? ret?.claimSecret;
@@ -239,7 +218,7 @@ export async function createInvoiceOnChain(params: {
 
   if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
     throw new Error(
-      'Tx may have succeeded but return value could not be parsed. See console raw return.'
+      'Tx may have succeeded but return value could not be parsed. See console.'
     );
   }
 
