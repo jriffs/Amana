@@ -320,3 +320,23 @@ export async function getFreelancerAddress(opts?: { prompt?: boolean }): Promise
   }
   return session.contractId;
 }
+
+/** Permissionless in v1 — call after USDC is on AmanaCore (real mint or simulate). */
+export async function onDepositOnChain(muxedId: number | bigint, amount7: bigint) {
+  // Prefer a dedicated funded G-key for demo if kit/passkey is awkward for clients.
+  // Option A: stellar CLI / server-side (B4).
+  // Option B: any connected kit session that can pay fees via relayer:
+
+  const kit = getKit();
+  // ensure session if you use Passkey as fee path; otherwise use RPC + secret on server
+  const args = [
+    nativeToScVal(BigInt(muxedId), { type: 'u64' }),
+    nativeToScVal(amount7, { type: 'i128' })
+  ];
+  const result = await kit.executeAndSubmit(CORE_ID, 'on_deposit', args);
+  const any = result as any;
+  if (any?.success === false) {
+    throw new Error(String(any.error?.message || 'on_deposit failed'));
+  }
+  return any;
+}

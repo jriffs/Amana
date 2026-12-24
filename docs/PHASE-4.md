@@ -129,4 +129,15 @@ Invoice amounts are stored as **7-decimal** i128 in AmanaCore. Checkout shows th
 
 ---
 
+## A4 exit criteria
+
+- [x] Helpers + hook layout + 6↔7 decimals
+- [x] `/pay/{muxedId}` checkout
+- [x] Simulate path documented (CLI or pre-fund + on_deposit)
+- [x] Live Base Sepolia: approve + depositForBurnWithHook via wallet
+- [x] After mint, `on_deposit(muxed_id, amount_7)` via `/api/on-deposit` (demo key)
+- [ ] Automated claimer (B4)
+
+---
+
 *Next: Phase 5 — Polish, README, demo video, public repo packaging.*
