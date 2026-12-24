@@ -76,7 +76,9 @@ export async function createInvoice(
     const secretHex =
       typeof result.claimSecret === 'string'
         ? result.claimSecret.replace(/^0x/, '')
-        : Buffer.from(result.claimSecret).toString('hex');
+        : result.claimSecret && (result.claimSecret as Uint8Array).length > 0
+          ? Buffer.from(result.claimSecret as Uint8Array).toString('hex')
+          : '';
 
     return {
       id: String(result.invoiceId),
@@ -84,9 +86,8 @@ export async function createInvoice(
       saveRatio: draft.saveRatio,
       description: draft.description.trim() || undefined,
       clientNote: draft.clientNote.trim() || undefined,
-      // Pay link uses muxed id (matches /pay/[muxedId])
       payLink: `${typeof window !== 'undefined' ? window.location.origin : ''}${routes.pay(String(result.muxedId))}`,
-      claimSecret: secretHex
+      claimSecret: secretHex // may be '' when kit omits return value
     };
   } catch (e) {
     console.error('[createInvoice] failed', e);

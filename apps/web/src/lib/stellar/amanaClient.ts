@@ -160,8 +160,8 @@ export async function createInvoiceOnChain(params: {
     Number(params.saveBps), // u32
     params.description || 'Invoice', // String
     clientArg // Option<Address> — null, never undefined
-  ]; */
-
+  ];
+ */
   const args = [
     nativeToScVal(freelancer, { type: 'address' }),
     nativeToScVal(params.amount, { type: 'i128' }),
@@ -182,8 +182,10 @@ export async function createInvoiceOnChain(params: {
 
   // Prefer one-shot mediated path
   const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', args);
-
   const anyResult = result as any;
+
+  console.info('[createInvoiceOnChain] raw result', anyResult);
+
   if (anyResult && anyResult.success === false) {
     const err = anyResult.error;
     console.error('[createInvoiceOnChain] submit failed', {
@@ -203,42 +205,74 @@ export async function createInvoiceOnChain(params: {
     );
   }
 
+  // 1) Try to read a contract return if this kit build ever attaches one
   let ret =
     anyResult?.returnValue ??
     anyResult?.result ??
     anyResult?.value ??
+    anyResult?.simulation?.result ??
     null;
 
   if (ret && typeof ret === 'object') {
-    if (typeof ret.unwrap === 'function') {
+    if (typeof (ret as any).unwrap === 'function') {
       try {
-        ret = ret.unwrap();
-      } catch (e) {
-        console.error('[createInvoiceOnChain] Result.unwrap failed', e, ret);
-        throw new Error('create_invoice returned Err from contract');
+        ret = (ret as any).unwrap();
+      } catch {
+        /* ignore — fall through to chain lookup */
       }
-    } else if ('ok' in ret) {
-      ret = ret.ok;
-    } else if ('_ok' in ret) {
-      ret = ret._ok;
+    } else if ('ok' in (ret as object)) {
+      ret = (ret as any).ok;
+    } else if ('_ok' in (ret as object)) {
+      ret = (ret as any)._ok;
     }
   }
 
-  console.info('[createInvoiceOnChain] return', ret);
+  let invoiceId = Number(
+    (ret as any)?.invoice_id ?? (ret as any)?.invoiceId
+  );
+  let claimSecret: Uint8Array | string | undefined =
+    (ret as any)?.claim_secret ?? (ret as any)?.claimSecret;
+  let muxedId = Number(
+    (ret as any)?.muxed_id ?? (ret as any)?.muxedId ?? invoiceId
+  );
 
-  const invoiceId = Number(ret?.invoice_id ?? ret?.invoiceId);
-  const claimSecret = ret?.claim_secret ?? ret?.claimSecret;
-  const muxedId = Number(ret?.muxed_id ?? ret?.muxedId ?? invoiceId);
+  // 2) Kit success shape is usually only { success, hash, ledger }.
+  //    Recover ids from chain: muxed_id === invoice_id in v1.
+  if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
+    const config = await getConfig();
+    const next = Number(config.next_invoice_id);
+    invoiceId = next - 1;
+    muxedId = invoiceId;
+    console.warn(
+      '[createInvoiceOnChain] no returnValue from kit; recovered invoiceId from get_config',
+      { invoiceId, hash: anyResult?.hash }
+    );
+  }
 
   if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
     throw new Error(
-      'Tx may have succeeded but return value could not be parsed. See console.'
+      'Create may have succeeded but invoice id could not be resolved. Check dashboard / explorer.'
     );
+  }
+
+  // Optional: confirm it exists
+  try {
+    const inv = await getInvoice(invoiceId);
+    console.info('[createInvoiceOnChain] confirmed invoice', {
+      id: inv.id,
+      muxed: inv.muxed_id,
+      status: inv.status
+    });
+    muxedId = Number(inv.muxed_id ?? invoiceId);
+  } catch (e) {
+    console.warn('[createInvoiceOnChain] getInvoice after create failed', e);
   }
 
   return {
     invoiceId,
-    claimSecret: claimSecret ?? new Uint8Array(32),
+    // claim_secret is only available if the kit exposed the contract return.
+    // If missing, UI should warn — release_with_secret needs it; claim_releaser does not.
+    claimSecret: claimSecret ?? new Uint8Array(0),
     muxedId: Number.isFinite(muxedId) && muxedId > 0 ? muxedId : invoiceId
   };
 }
