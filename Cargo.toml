@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.dependencies]
-soroban-sdk = "22.0.0"
+soroban-sdk = "22.0.7"
 # Note: For production / full Orbit 2026 builds prefer soroban-sdk >= 28
 # and Rust >= 1.84 with wasm32v1-none. This pin keeps the skeleton
 # compilable on older toolchains during early scaffolding.

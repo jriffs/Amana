@@ -61,8 +61,11 @@ export async function createInvoice(
   }
 
   // Must be signed-in Passkey smart account
-  const freelancer = await getFreelancerAddress();
+    const freelancer = await getFreelancerAddress();
   console.info('[createInvoice] freelancer', freelancer);
+
+  // Approach B: secret lives in the browser
+  const claimSecret = crypto.getRandomValues(new Uint8Array(32));
 
   try {
     const result = await createInvoiceOnChain({
@@ -70,15 +73,11 @@ export async function createInvoice(
       amount: toContractAmount(amountHuman),
       saveBps: toSaveBps(draft.saveRatio),
       description: draft.description.trim() || 'Invoice',
-      client: null
+      client: null,
+      claimSecret
     });
 
-    const secretHex =
-      typeof result.claimSecret === 'string'
-        ? result.claimSecret.replace(/^0x/, '')
-        : result.claimSecret && (result.claimSecret as Uint8Array).length > 0
-          ? Buffer.from(result.claimSecret as Uint8Array).toString('hex')
-          : '';
+    const secretHex = Buffer.from(result.claimSecret).toString('hex');
 
     return {
       id: String(result.invoiceId),
@@ -87,11 +86,10 @@ export async function createInvoice(
       description: draft.description.trim() || undefined,
       clientNote: draft.clientNote.trim() || undefined,
       payLink: `${typeof window !== 'undefined' ? window.location.origin : ''}${routes.pay(String(result.muxedId))}`,
-      claimSecret: secretHex // may be '' when kit omits return value
+      claimSecret: secretHex
     };
   } catch (e) {
     console.error('[createInvoice] failed', e);
-    // Re-throw with a readable message for the page
     const msg = e instanceof Error ? e.message : String(e);
     throw new Error(msg || 'We could not create this invoice on-chain.');
   }

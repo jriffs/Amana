@@ -200,11 +200,12 @@ impl AmanaCore {
     // Invoice lifecycle
     // -----------------------------------------------------------------------
 
-    /// Create a new invoice.
+        /// Create a new invoice.
     ///
     /// Auth: freelancer (Passkey Smart Account).
-    /// Returns invoice_id, one-time claim_secret, and muxed_id.
-    /// The claim_secret is returned only here; only its hash is stored.
+    /// `claim_secret` is provided by the client (32 random bytes).
+    /// Only its SHA-256 hash is stored on-chain; the secret is echoed in the result
+    /// so tooling that does get a return value still works.
     pub fn create_invoice(
         env: Env,
         freelancer: Address,
@@ -212,6 +213,7 @@ impl AmanaCore {
         save_bps: u32,
         description: String,
         client: Option<Address>,
+        claim_secret: BytesN<32>,
     ) -> Result<CreateInvoiceResult, Error> {
         freelancer.require_auth();
         let mut config = get_config(&env);
@@ -228,12 +230,11 @@ impl AmanaCore {
         let invoice_id = config.next_invoice_id;
         let muxed_id = invoice_id; // 1:1 mapping keeps routing simple in v1
 
-        // Guard against accidental muxed collision (should never happen with monotonic ids)
         if storage::get_invoice_id_by_muxed(&env, muxed_id).is_some() {
             return Err(Error::MuxedCollision);
         }
 
-        let claim_secret = generate_secret(&env);
+        // Client-supplied secret — deterministic footprint (no PRNG storage keys)
         let claim_hash = hash_secret(&env, &claim_secret);
 
         let client_addr = client.unwrap_or_else(|| freelancer.clone());
@@ -255,9 +256,10 @@ impl AmanaCore {
         };
 
         storage::set_invoice(&env, &invoice);
-        // storage::set_claim_hash(&env, &claim_hash, invoice_id);
+        // Do NOT write ClaimHash secondary index (footprint / PRNG issues)
         storage::set_muxed_mapping(&env, muxed_id, invoice_id);
         bump_persistent(&env, &DataKey::Invoice(invoice_id));
+        bump_persistent(&env, &DataKey::MuxedToInvoice(muxed_id));
 
         config.next_invoice_id = invoice_id + 1;
         set_config(&env, &config);

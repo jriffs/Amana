@@ -146,30 +146,43 @@ export async function createInvoiceOnChain(params: {
   saveBps: number;
   description: string;
   client?: string | null;
-}): Promise<{ invoiceId: number; claimSecret: Uint8Array | string; muxedId: number }> {
+  /** 32-byte secret generated in the browser; required for Approach B */
+  claimSecret: Uint8Array;
+}): Promise<{ invoiceId: number; claimSecret: Uint8Array; muxedId: number }> {
   const kit = getKit();
   const freelancer = await getFreelancerAddress();
 
-  // Explicit Option encoding: null = None, string C… = Some
-  const clientArg: string | null =
-    params.client && params.client.length > 0 ? params.client : null;
+  if (!params.claimSecret || params.claimSecret.length !== 32) {
+    throw new Error('claimSecret must be exactly 32 bytes');
+  }
 
-  /* const args = [
-    freelancer, // Address
-    params.amount, // i128 bigint
-    Number(params.saveBps), // u32
-    params.description || 'Invoice', // String
-    clientArg // Option<Address> — null, never undefined
-  ];
- */
+  // Keep the encoding path that already works for you (ScVals).
+  // claim_secret = BytesN<32> / buffer
+  const clientScVal =
+    params.client && params.client.length > 0
+      ? nativeToScVal(params.client, { type: 'address' })
+      : nativeToScVal(null); // Option::None — if this fails, use freelancer Some path below
+
   const args = [
     nativeToScVal(freelancer, { type: 'address' }),
     nativeToScVal(params.amount, { type: 'i128' }),
     nativeToScVal(Number(params.saveBps), { type: 'u32' }),
     nativeToScVal(params.description || 'Invoice', { type: 'string' }),
-    // Option<Address> None:
-    nativeToScVal(undefined, { type: ['symbol'] }) // wrong — don't use this
+    clientScVal,
+    nativeToScVal(Buffer.from(params.claimSecret), { type: 'bytes' })
+    // If kit rejects type:'bytes', try without type or:
+    // nativeToScVal(Buffer.from(params.claimSecret))
   ];
+
+  // Fallback if Option None still traps: pass Some(freelancer) instead of null
+  // const args = [
+  //   nativeToScVal(freelancer, { type: 'address' }),
+  //   nativeToScVal(params.amount, { type: 'i128' }),
+  //   nativeToScVal(Number(params.saveBps), { type: 'u32' }),
+  //   nativeToScVal(params.description || 'Invoice', { type: 'string' }),
+  //   nativeToScVal(freelancer, { type: 'address' }),
+  //   nativeToScVal(Buffer.from(params.claimSecret), { type: 'bytes' })
+  // ];
 
   console.info('[createInvoiceOnChain] execute args', {
     core: CORE_ID,
@@ -177,10 +190,10 @@ export async function createInvoiceOnChain(params: {
     amount: params.amount.toString(),
     saveBps: Number(params.saveBps),
     description: params.description || 'Invoice',
-    client: clientArg
+    client: params.client ?? null,
+    claimSecretLen: params.claimSecret.length
   });
 
-  // Prefer one-shot mediated path
   const result = await kit.executeAndSubmit(CORE_ID, 'create_invoice', args);
   const anyResult = result as any;
 
@@ -198,19 +211,22 @@ export async function createInvoiceOnChain(params: {
     throw new Error(
       String(
         err?.message ||
-        err?.contractErrorName ||
-        err?.code ||
-        'executeAndSubmit failed'
+          err?.contractErrorName ||
+          err?.code ||
+          'executeAndSubmit failed'
       )
     );
   }
 
-  // 1) Try to read a contract return if this kit build ever attaches one
+  // Prefer kit return if present; otherwise recover id from chain.
+  // Always trust the client-held secret.
+  let invoiceId = 0;
+  let muxedId = 0;
+
   let ret =
     anyResult?.returnValue ??
     anyResult?.result ??
     anyResult?.value ??
-    anyResult?.simulation?.result ??
     null;
 
   if (ret && typeof ret === 'object') {
@@ -218,7 +234,7 @@ export async function createInvoiceOnChain(params: {
       try {
         ret = (ret as any).unwrap();
       } catch {
-        /* ignore — fall through to chain lookup */
+        /* ignore */
       }
     } else if ('ok' in (ret as object)) {
       ret = (ret as any).ok;
@@ -227,42 +243,29 @@ export async function createInvoiceOnChain(params: {
     }
   }
 
-  let invoiceId = Number(
-    (ret as any)?.invoice_id ?? (ret as any)?.invoiceId
-  );
-  let claimSecret: Uint8Array | string | undefined =
-    (ret as any)?.claim_secret ?? (ret as any)?.claimSecret;
-  let muxedId = Number(
+  invoiceId = Number((ret as any)?.invoice_id ?? (ret as any)?.invoiceId);
+  muxedId = Number(
     (ret as any)?.muxed_id ?? (ret as any)?.muxedId ?? invoiceId
   );
 
-  // 2) Kit success shape is usually only { success, hash, ledger }.
-  //    Recover ids from chain: muxed_id === invoice_id in v1.
   if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
     const config = await getConfig();
-    const next = Number(config.next_invoice_id);
-    invoiceId = next - 1;
+    invoiceId = Number(config.next_invoice_id) - 1;
     muxedId = invoiceId;
     console.warn(
-      '[createInvoiceOnChain] no returnValue from kit; recovered invoiceId from get_config',
+      '[createInvoiceOnChain] no returnValue; recovered invoiceId from get_config',
       { invoiceId, hash: anyResult?.hash }
     );
   }
 
   if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
     throw new Error(
-      'Create may have succeeded but invoice id could not be resolved. Check dashboard / explorer.'
+      'Create may have succeeded but invoice id could not be resolved.'
     );
   }
 
-  // Optional: confirm it exists
   try {
     const inv = await getInvoice(invoiceId);
-    console.info('[createInvoiceOnChain] confirmed invoice', {
-      id: inv.id,
-      muxed: inv.muxed_id,
-      status: inv.status
-    });
     muxedId = Number(inv.muxed_id ?? invoiceId);
   } catch (e) {
     console.warn('[createInvoiceOnChain] getInvoice after create failed', e);
@@ -270,9 +273,7 @@ export async function createInvoiceOnChain(params: {
 
   return {
     invoiceId,
-    // claim_secret is only available if the kit exposed the contract return.
-    // If missing, UI should warn — release_with_secret needs it; claim_releaser does not.
-    claimSecret: claimSecret ?? new Uint8Array(0),
+    claimSecret: params.claimSecret, // ← always the browser-generated secret
     muxedId: Number.isFinite(muxedId) && muxedId > 0 ? muxedId : invoiceId
   };
 }
