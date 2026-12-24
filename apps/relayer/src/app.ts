@@ -12,6 +12,11 @@ const app = new Hono();
 // Request logging (dev-friendly)
 app.use('*', honoLogger());
 
+// Allow JSON.stringify to serialize BigInt values as strings
+(BigInt.prototype as unknown as { toJSON: () => string }).toJSON = function () {
+  return this.toString();
+};
+
 /**
  * GET /health
  * Exit criterion for B1 — must return 200 with basic service info.

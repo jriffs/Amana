@@ -126,12 +126,22 @@ export async function pollOnce(): Promise<void> {
 
         const events = res.events ?? [];
         for (const raw of events) {
+            logger.info(
+                {
+                    ledger: raw.ledger,
+                    topic: raw.topic,
+                    value: raw.value,
+                    txHash: (raw as { txHash?: string }).txHash,
+                },
+                'raw event'
+            );
             const ledger = raw.ledger;
             if (ledger > maxLedgerSeen) maxLedgerSeen = ledger;
 
             const parsed = parseRpcEvent(raw as Parameters<typeof parseRpcEvent>[0]);
+            logger.info({ parsed, ledger: raw.ledger }, parsed ? 'parsed ok' : 'parsed NULL');
             if (!parsed) {
-                logger.debug({ topic: raw.topic }, 'unparsed event skipped');
+                logger.warn({ topic: raw.topic, value: raw.value }, 'unparsed event skipped');
                 continue;
             }
 

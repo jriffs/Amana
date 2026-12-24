@@ -79,8 +79,9 @@ type RpcEvent = {
   inSuccessfulContractCall?: boolean;
 };
 
-function topicSymbol(topic0: unknown): string | null {
-  return asSymbol(topic0);
+/** Turn ScVal / class instances into the plain JSON shape RPC logs show */
+function plain<T = unknown>(v: unknown): T {
+  return JSON.parse(JSON.stringify(v)) as T;
 }
 
 function unwrapVec(value: unknown): unknown[] {
@@ -88,35 +89,50 @@ function unwrapVec(value: unknown): unknown[] {
   if (value && typeof value === 'object') {
     const o = value as Record<string, unknown>;
     if (Array.isArray(o.vec)) return o.vec;
-    // single value events
     return [value];
   }
-  return [value];
+  return value == null ? [] : [value];
 }
 
-/**
- * Parse one getEvents row into a domain event, or null if unknown/unparseable.
- */
 export function parseRpcEvent(ev: RpcEvent): ParsedEvent | null {
   if (!ev.topic?.length) return null;
-  const sym = topicSymbol(ev.topic[0]);
-  if (!sym) return null;
+
+  // IMPORTANT: normalize before decoding
+  const topic = plain<unknown[]>(ev.topic);
+  const value = plain(ev.value);
+  const vals = unwrapVec(value);
+
+  const sym = asSymbol(topic[0]);
+  if (!sym) {
+    console.error('[parseRpcEvent] no symbol', topic[0]);
+    return null;
+  }
 
   const ledger = ev.ledger;
   const txHash = ev.txHash ?? null;
-  const vals = unwrapVec(ev.value);
 
   try {
     switch (sym) {
       case 'inv_crt': {
-        const invoiceId = asU64(ev.topic[1]);
-        if (invoiceId == null) return null;
+        const invoiceId = asU64(topic[1]);
         const freelancer = asAddress(vals[0]);
         const amount = asI128(vals[1]);
         const saveBps = asU32(vals[2]);
         const muxedId = asU64(vals[3]);
         const claimHash = asBytes32Hex(vals[4]);
-        if (!freelancer || amount == null || saveBps == null || muxedId == null) return null;
+
+        if (invoiceId == null || !freelancer || amount == null || saveBps == null || muxedId == null) {
+          console.error('[parseRpcEvent] inv_crt miss', {
+            invoiceId: invoiceId?.toString(),
+            freelancer,
+            amount: amount?.toString(),
+            saveBps,
+            muxedId: muxedId?.toString(),
+            vals,
+          });
+          return null;
+        }
+
         return {
           kind: 'inv_crt',
           invoiceId,
@@ -130,13 +146,16 @@ export function parseRpcEvent(ev: RpcEvent): ParsedEvent | null {
           createdAt: ev.ledgerClosedAt ? new Date(ev.ledgerClosedAt) : null,
         };
       }
+
       case 'inv_fnd': {
-        const invoiceId = asU64(ev.topic[1]);
+        const invoiceId = asU64(topic[1]);
         const amount = asI128(vals[0]);
         const muxedId = asU64(vals[1]);
         const fundedAtTs = asU64(vals[2]);
-        if (invoiceId == null || amount == null || muxedId == null || fundedAtTs == null)
+        if (invoiceId == null || amount == null || muxedId == null || fundedAtTs == null) {
+          console.error('[parseRpcEvent] inv_fnd miss', { invoiceId, amount, muxedId, fundedAtTs, vals });
           return null;
+        }
         return {
           kind: 'inv_fnd',
           invoiceId,
@@ -147,20 +166,17 @@ export function parseRpcEvent(ev: RpcEvent): ParsedEvent | null {
           txHash,
         };
       }
+
       case 'inv_rel': {
-        const invoiceId = asU64(ev.topic[1]);
+        const invoiceId = asU64(topic[1]);
         const freelancer = asAddress(vals[0]);
         const liquid = asI128(vals[1]);
         const savings = asI128(vals[2]);
         const releasedAtTs = asU64(vals[3]);
-        if (
-          invoiceId == null ||
-          !freelancer ||
-          liquid == null ||
-          savings == null ||
-          releasedAtTs == null
-        )
+        if (invoiceId == null || !freelancer || liquid == null || savings == null || releasedAtTs == null) {
+          console.error('[parseRpcEvent] inv_rel miss', { invoiceId, freelancer, liquid, savings, releasedAtTs, vals });
           return null;
+        }
         return {
           kind: 'inv_rel',
           invoiceId,
@@ -172,24 +188,25 @@ export function parseRpcEvent(ev: RpcEvent): ParsedEvent | null {
           txHash,
         };
       }
+
       case 'inv_cnl': {
-        const invoiceId = asU64(ev.topic[1]);
-        const cancelledBy = asAddress(vals[0]) ?? asAddress(ev.value);
-        if (invoiceId == null || !cancelledBy) return null;
-        return {
-          kind: 'inv_cnl',
-          invoiceId,
-          cancelledBy,
-          ledger,
-          txHash,
-        };
+        const invoiceId = asU64(topic[1]);
+        const cancelledBy = asAddress(vals[0]) ?? asAddress(value);
+        if (invoiceId == null || !cancelledBy) {
+          console.error('[parseRpcEvent] inv_cnl miss', { invoiceId, cancelledBy, vals });
+          return null;
+        }
+        return { kind: 'inv_cnl', invoiceId, cancelledBy, ledger, txHash };
       }
+
       case 'sav_wth': {
-        const freelancer = asAddress(ev.topic[1]) ?? asAddress(vals[0]);
-        // if topic carried address, value is (amount, remaining)
+        const freelancer = asAddress(topic[1]) ?? asAddress(vals[0]);
         const amount = asI128(vals[0]);
         const remaining = asI128(vals[1]);
-        if (!freelancer || amount == null || remaining == null) return null;
+        if (!freelancer || amount == null || remaining == null) {
+          console.error('[parseRpcEvent] sav_wth miss', { freelancer, amount, remaining, vals });
+          return null;
+        }
         return {
           kind: 'sav_wth',
           freelancer,
@@ -199,12 +216,16 @@ export function parseRpcEvent(ev: RpcEvent): ParsedEvent | null {
           txHash,
         };
       }
+
       case 'yld_act': {
-        const invoiceId = asU64(ev.topic[1]);
+        const invoiceId = asU64(topic[1]);
         const action = asSymbol(vals[0]) ?? String(vals[0] ?? '');
         const amount = asI128(vals[1]);
         const shares = asI128(vals[2]);
-        if (invoiceId == null || amount == null || shares == null) return null;
+        if (invoiceId == null || amount == null || shares == null) {
+          console.error('[parseRpcEvent] yld_act miss', { invoiceId, action, amount, shares, vals });
+          return null;
+        }
         return {
           kind: 'yld_act',
           invoiceId,
@@ -215,10 +236,13 @@ export function parseRpcEvent(ev: RpcEvent): ParsedEvent | null {
           txHash,
         };
       }
+
       default:
+        console.error('[parseRpcEvent] unknown symbol', sym);
         return null;
     }
-  } catch {
+  } catch (err) {
+    console.error('[parseRpcEvent] threw', err);
     return null;
   }
 }

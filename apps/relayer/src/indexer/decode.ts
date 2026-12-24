@@ -99,24 +99,26 @@ export function asU32(v: unknown): number | null {
 
 export function asBytes32Hex(v: unknown): string | null {
   if (v == null) return null;
-  if (typeof v === 'string') {
-    // already hex or base64 — prefer hex if it looks like it
-    if (/^[0-9a-fA-F]{64}$/.test(v)) return v.toLowerCase();
+
+  const fromString = (s: string): string | null => {
+    const t = s.trim();
+    if (/^[0-9a-fA-F]{64}$/.test(t)) return t.toLowerCase();
+    // try base64 → hex
     try {
-      return Buffer.from(v, 'base64').toString('hex');
+      const buf = Buffer.from(t, 'base64');
+      if (buf.length === 32) return buf.toString('hex');
     } catch {
-      return v;
+      /* ignore */
     }
-  }
+    return t.length ? t : null;
+  };
+
+  if (typeof v === 'string') return fromString(v);
+
   if (typeof v === 'object') {
     const o = v as Record<string, unknown>;
-    if (typeof o.bytes === 'string') {
-      try {
-        return Buffer.from(o.bytes, 'base64').toString('hex');
-      } catch {
-        return String(o.bytes);
-      }
-    }
+    if (typeof o.bytes === 'string') return fromString(o.bytes);
+    if (typeof o.Bytes === 'string') return fromString(o.Bytes);
   }
   return null;
 }

@@ -25,7 +25,9 @@
     "@stellar/stellar-sdk": "^17.4.0",
     "bindings": "file:./src/lib/stellar/bindings",
     "buffer": "^6.0.3",
-    "smart-account-kit": "^0.11.1"
+    "smart-account-kit": "^0.11.1",
+    "@amana/cctp-helpers": "file:../../packages/cctp-helpers",
+    "viem": "^2.21.0"
   },
   "engines": {
     "node": ">=22.12.0"

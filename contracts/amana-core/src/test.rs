@@ -11,6 +11,7 @@ use soroban_sdk::{
     token::{Client as TokenClient, StellarAssetClient},
     Address, Env, String,
 };
+use soroban_sdk::BytesN;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -56,6 +57,10 @@ fn setup_with_token() -> (Env, Address, Address, Address, Address) {
 fn mint_usdc(env: &Env, usdc: &Address, token_admin: &Address, to: &Address, amount: i128) {
     let sac = StellarAssetClient::new(env, usdc);
     sac.mint(to, &amount);
+}
+
+fn sample_secret(env: &Env) -> BytesN<32> {
+    BytesN::from_array(env, &[7u8; 32]) // fixed for tests; or randomize
 }
 
 // ---------------------------------------------------------------------------
@@ -112,12 +117,14 @@ fn test_create_invoice_happy() {
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let secret = sample_secret(&env);
     let result = client.create_invoice(
         &freelancer,
         &1_000_000_0, // 1 USDC (7 decimals)
         &2_000,       // 20% save
         &String::from_str(&env, "Logo design"),
         &None,
+        &secret
     );
 
     assert_eq!(result.invoice_id, 1);
@@ -145,12 +152,14 @@ fn test_create_invoice_rejects_zero_amount() {
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let secret = sample_secret(&env);
     let result = client.try_create_invoice(
         &freelancer,
         &0,
         &0,
         &String::from_str(&env, "x"),
         &None,
+        &secret
     );
     assert!(result.is_err());
 }
@@ -161,12 +170,14 @@ fn test_create_invoice_rejects_bad_bps() {
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let secret = sample_secret(&env);
     let result = client.try_create_invoice(
         &freelancer,
         &100,
         &10_001,
         &String::from_str(&env, "x"),
         &None,
+        &secret
     );
     assert!(result.is_err());
 }
@@ -178,12 +189,14 @@ fn test_create_invoice_when_paused() {
     client.set_paused(&true);
     let freelancer = Address::generate(&env);
 
+    let secret = sample_secret(&env);
     let result = client.try_create_invoice(
         &freelancer,
         &100,
         &0,
         &String::from_str(&env, "x"),
         &None,
+        &secret
     );
     assert!(result.is_err());
 }
@@ -201,12 +214,14 @@ fn test_lifecycle_release_with_secret() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 2_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -256,12 +271,14 @@ fn test_release_secret_mismatch() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 2_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -283,12 +300,14 @@ fn test_release_secret_reuse_fails() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 2_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -311,12 +330,14 @@ fn test_on_deposit_amount_mismatch() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 2_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -335,12 +356,14 @@ fn test_on_deposit_wrong_status() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 2_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -366,12 +389,14 @@ fn test_lifecycle_claim_releaser() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 1_000; // 10%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -401,12 +426,14 @@ fn test_claim_releaser_wrong_client() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 2_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &Some(real_client),
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -427,12 +454,14 @@ fn test_cancel_created() {
     let client = AmanaCoreClient::new(&env, &contract_id);
     let freelancer = Address::generate(&env);
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &1_000_000_0,
         &0,
         &String::from_str(&env, "x"),
         &None,
+        &secret
     );
 
     client.cancel_invoice(&created.invoice_id);
@@ -449,12 +478,14 @@ fn test_cancel_funded_fails() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 2_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -478,12 +509,14 @@ fn test_withdraw_savings() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 5_000; // 50%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -529,12 +562,14 @@ fn test_save_bps_zero() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 0; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -555,12 +590,14 @@ fn test_save_bps_full() {
     let amount: i128 = 10_000_000_0; // 10 USDC
     let save_bps: u32 = 10_000; // 20%
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer,
         &amount,
         &save_bps,
         &String::from_str(&env, "Milestone 1"),
         &None,
+        &secret
     );
 
     // ★ Fund the contract with real USDC first
@@ -580,9 +617,10 @@ fn test_release_moves_usdc() {
     let amount = 5_000_000_0i128; // 5 USDC
     let save_bps = 0u32;          // 100 % liquid
 
+    let secret = sample_secret(&env);
     let created = client.create_invoice(
         &freelancer, &amount, &save_bps,
-        &String::from_str(&env, "x"), &None,
+        &String::from_str(&env, "x"), &None, &secret
     );
     mint_usdc(&env, &usdc, &token_admin, &contract_id, amount);
     client.on_deposit(&created.muxed_id, &amount);

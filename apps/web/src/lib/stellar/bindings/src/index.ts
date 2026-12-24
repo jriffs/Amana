@@ -209,10 +209,11 @@ export interface Client {
    * Create a new invoice.
    * 
    * Auth: freelancer (Passkey Smart Account).
-   * Returns invoice_id, one-time claim_secret, and muxed_id.
-   * The claim_secret is returned only here; only its hash is stored.
+   * `claim_secret` is provided by the client (32 random bytes).
+   * Only its SHA-256 hash is stored on-chain; the secret is echoed in the result
+   * so tooling that does get a return value still works.
    */
-  create_invoice: ({freelancer, amount, save_bps, description, client}: {freelancer: string, amount: i128, save_bps: u32, description: string, client: Option<string>}, options?: MethodOptions) => Promise<AssembledTransaction<Result<CreateInvoiceResult>>>
+  create_invoice: ({freelancer, amount, save_bps, description, client, claim_secret}: {freelancer: string, amount: i128, save_bps: u32, description: string, client: Option<string>, claim_secret: Buffer}, options?: MethodOptions) => Promise<AssembledTransaction<Result<CreateInvoiceResult>>>
 
   /**
    * Construct and simulate a withdraw_savings transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
@@ -274,7 +275,7 @@ export class Client extends ContractClient {
         "AAAAAAAAAAAAAAALZ2V0X3NhdmluZ3MAAAAAAQAAAAAAAAAKZnJlZWxhbmNlcgAAAAAAEwAAAAEAAAPoAAAH0AAAAA5TYXZpbmdzQmFsYW5jZQAA",
         "AAAAAAAAAEhDYW5jZWwgYW4gaW52b2ljZSB0aGF0IGlzIHN0aWxsIGluIENyZWF0ZWQgc3RhdGUuCkF1dGg6IGZyZWVsYW5jZXIgb25seS4AAAAOY2FuY2VsX2ludm9pY2UAAAAAAAEAAAAAAAAACmludm9pY2VfaWQAAAAAAAYAAAABAAAD6QAAA+0AAAAAAAAAAw==",
         "AAAAAAAAAQFDbGllbnQgUGFzc2tleSBwYXRoOiBhdXRoZW50aWNhdGUgYXMgY2xpZW50LCBjbGFpbSByZWxlYXNlciByb2xlLAphbmQgaW1tZWRpYXRlbHkgcmVsZWFzZSB0aGUgRnVuZGVkIGludm9pY2UuCgpJZiB0aGUgaW52b2ljZSB3YXMgY3JlYXRlZCB3aXRob3V0IGEgc3BlY2lmaWMgY2xpZW50LCB0aGUgY2FsbGVyCmJlY29tZXMgdGhlIGNsaWVudC4gSWYgYSBjbGllbnQgd2FzIHNldCBhdCBjcmVhdGlvbiwgb25seSB0aGF0CmFkZHJlc3MgbWF5IGNsYWltLgAAAAAAAA5jbGFpbV9yZWxlYXNlcgAAAAAAAgAAAAAAAAAKaW52b2ljZV9pZAAAAAAABgAAAAAAAAAGY2xpZW50AAAAAAATAAAAAQAAA+kAAAPtAAAAAAAAAAM=",
-        "AAAAAAAAALpDcmVhdGUgYSBuZXcgaW52b2ljZS4KCkF1dGg6IGZyZWVsYW5jZXIgKFBhc3NrZXkgU21hcnQgQWNjb3VudCkuClJldHVybnMgaW52b2ljZV9pZCwgb25lLXRpbWUgY2xhaW1fc2VjcmV0LCBhbmQgbXV4ZWRfaWQuClRoZSBjbGFpbV9zZWNyZXQgaXMgcmV0dXJuZWQgb25seSBoZXJlOyBvbmx5IGl0cyBoYXNoIGlzIHN0b3JlZC4AAAAAAA5jcmVhdGVfaW52b2ljZQAAAAAABQAAAAAAAAAKZnJlZWxhbmNlcgAAAAAAEwAAAAAAAAAGYW1vdW50AAAAAAALAAAAAAAAAAhzYXZlX2JwcwAAAAQAAAAAAAAAC2Rlc2NyaXB0aW9uAAAAABAAAAAAAAAABmNsaWVudAAAAAAD6AAAABMAAAABAAAD6QAAB9AAAAATQ3JlYXRlSW52b2ljZVJlc3VsdAAAAAAD",
+        "AAAAAAAAAP5DcmVhdGUgYSBuZXcgaW52b2ljZS4KCkF1dGg6IGZyZWVsYW5jZXIgKFBhc3NrZXkgU21hcnQgQWNjb3VudCkuCmBjbGFpbV9zZWNyZXRgIGlzIHByb3ZpZGVkIGJ5IHRoZSBjbGllbnQgKDMyIHJhbmRvbSBieXRlcykuCk9ubHkgaXRzIFNIQS0yNTYgaGFzaCBpcyBzdG9yZWQgb24tY2hhaW47IHRoZSBzZWNyZXQgaXMgZWNob2VkIGluIHRoZSByZXN1bHQKc28gdG9vbGluZyB0aGF0IGRvZXMgZ2V0IGEgcmV0dXJuIHZhbHVlIHN0aWxsIHdvcmtzLgAAAAAADmNyZWF0ZV9pbnZvaWNlAAAAAAAGAAAAAAAAAApmcmVlbGFuY2VyAAAAAAATAAAAAAAAAAZhbW91bnQAAAAAAAsAAAAAAAAACHNhdmVfYnBzAAAABAAAAAAAAAALZGVzY3JpcHRpb24AAAAAEAAAAAAAAAAGY2xpZW50AAAAAAPoAAAAEwAAAAAAAAAMY2xhaW1fc2VjcmV0AAAD7gAAACAAAAABAAAD6QAAB9AAAAATQ3JlYXRlSW52b2ljZVJlc3VsdAAAAAAD",
         "AAAAAAAAAHhXaXRoZHJhdyBwYXJ0IG9yIGFsbCBvZiBhIGZyZWVsYW5jZXIncyBzYXZpbmdzIGJhbGFuY2UuCkF1dGg6IGZyZWVsYW5jZXIuIFJlZGVlbXMgZnJvbSBtb2NrIHlpZWxkIGFuZCByZWR1Y2VzIHByaW5jaXBhbC4AAAAQd2l0aGRyYXdfc2F2aW5ncwAAAAIAAAAAAAAACmZyZWVsYW5jZXIAAAAAABMAAAAAAAAABmFtb3VudAAAAAAACwAAAAEAAAPpAAAD7QAAAAAAAAAD",
         "AAAAAAAAAAAAAAARZ2V0X2ludm9pY2VfeWllbGQAAAAAAAABAAAAAAAAAAppbnZvaWNlX2lkAAAAAAAGAAAAAQAAA+gAAAfQAAAADVlpZWxkUG9zaXRpb24AAAA=",
         "AAAAAAAAAAAAAAARc2V0X3lpZWxkX2FkYXB0ZXIAAAAAAAABAAAAAAAAAAdhZGFwdGVyAAAAABMAAAABAAAD6QAAA+0AAAAAAAAAAw==",
