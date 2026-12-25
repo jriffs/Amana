@@ -23,6 +23,8 @@ const envSchema = z.object({
 
   CIRCLE_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
   ADMIN_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  USDC_SAC_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  CLAIM_POLL_MS: z.coerce.number().int().positive().default(15_000),
 });
 
 export type Config = z.infer<typeof envSchema>;

@@ -5,12 +5,16 @@ import { logger } from './logger.js';
 import { checkDb } from './db/client.js';
 import { pollOnce } from './indexer/poller.js';
 import { getDb, schema } from './db/client.js';
-import { desc } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
+import { callOnDeposit } from './stellar/onDeposit.js';
+import { claimOnce } from './claimer/poller.js';
+import { cors } from 'hono/cors';
 
 const app = new Hono();
 
 // Request logging (dev-friendly)
 app.use('*', honoLogger());
+app.use('/cctp/*', cors({ origin: ['http://localhost:5173'], allowMethods: ['POST', 'GET'] }));
 
 // Allow JSON.stringify to serialize BigInt values as strings
 (BigInt.prototype as unknown as { toJSON: () => string }).toJSON = function () {
@@ -61,6 +65,87 @@ app.get('/admin/indexer/status', async (c) => {
     .orderBy(desc(schema.events.id))
     .limit(10);
   return c.json({ configured: true, state, recentEvents: recent });
+});
+
+/** Frontend calls this right after a successful burn */
+app.post('/cctp/register', async (c) => {
+  const body = await c.req.json();
+  const muxedId = BigInt(body.muxedId);
+  const amountStellar = String(body.amountStellar); // 7-dec integer string
+  const amountEvm = body.amountEvm != null ? String(body.amountEvm) : null;
+  const burnTx = String(body.burnTx || '');
+  const sourceChain = String(body.sourceChain || 'base');
+
+  if (!config.DATABASE_URL) return c.json({ error: 'db not configured' }, 500);
+
+  const db = getDb();
+
+  // idempotent on burnTx
+  if (burnTx) {
+    const existing = await db
+      .select()
+      .from(schema.cctpTransfers)
+      .where(eq(schema.cctpTransfers.burnTx, burnTx))
+      .limit(1);
+    if (existing[0]) return c.json({ ok: true, id: existing[0].id.toString(), deduped: true });
+  }
+
+  const [row] = await db
+    .insert(schema.cctpTransfers)
+    .values({
+      muxedId,
+      amountEvm,
+      amountStellar,
+      sourceChain,
+      burnTx: burnTx || null,
+      status: 'pending',
+      attempts: 0,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    })
+    .returning();
+
+  return c.json({ ok: true, id: row.id.toString() });
+});
+
+/** Demo / judge escape hatch */
+app.post('/cctp/force-claim', async (c) => {
+  if (config.ADMIN_API_KEY) {
+    const key = c.req.header('x-admin-key');
+    if (key !== config.ADMIN_API_KEY) return c.json({ error: 'unauthorized' }, 401);
+  }
+  const body = await c.req.json();
+  const muxedId = BigInt(body.muxedId);
+  const amount7 = BigInt(body.amount7);
+
+  // For demos when CCTP is slow: you may need transfer-then-deposit.
+  // Wire transferUsdcToCore here if skipTransfer fails.
+  const txHash = await callOnDeposit(muxedId, amount7);
+
+  if (config.DATABASE_URL) {
+    const db = getDb();
+    await db.insert(schema.cctpTransfers).values({
+      muxedId,
+      amountStellar: amount7.toString(),
+      status: 'claimed',
+      onDepositTx: txHash,
+      sourceChain: 'force',
+      attempts: 1,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+  }
+
+  return c.json({ ok: true, txHash });
+});
+
+app.post('/admin/claimer/tick', async (c) => {
+  if (config.ADMIN_API_KEY) {
+    const key = c.req.header('x-admin-key');
+    if (key !== config.ADMIN_API_KEY) return c.json({ error: 'unauthorized' }, 401);
+  }
+  await claimOnce();
+  return c.json({ ok: true });
 });
 
 /**
