@@ -14,7 +14,14 @@ const app = new Hono();
 
 // Request logging (dev-friendly)
 app.use('*', honoLogger());
-app.use('/cctp/*', cors({ origin: ['http://localhost:5173'], allowMethods: ['POST', 'GET'] }));
+app.use(
+  '/cctp/*',
+  cors({
+    origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:4173', 'https://refactored-space-spork-xrvvrxqvx5xjfpgj5-5173.app.github.dev/'],
+    allowMethods: ['POST', 'GET', 'OPTIONS'],
+    allowHeaders: ['Content-Type']
+  })
+);
 
 // Allow JSON.stringify to serialize BigInt values as strings
 (BigInt.prototype as unknown as { toJSON: () => string }).toJSON = function () {

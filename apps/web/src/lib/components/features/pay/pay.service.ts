@@ -295,9 +295,8 @@ export async function confirmPayment(
     return;
   }
 
-  // Live burn done — register for B4 claimer (relayer must be running)
-  const relayerBase = import.meta.env.PUBLIC_RELAYER_URL || 'http://localhost:3001';
-  await fetch(`${relayerBase}/cctp/register`, {
+  // Live burn done — register with claimer via same-origin proxy
+  const res = await fetch('/api/cctp/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -309,7 +308,13 @@ export async function confirmPayment(
     })
   }).catch((e) => {
     console.warn('claimer register failed — use force-claim later', e);
+    return null;
   });
+
+  if (res && !res.ok) {
+    const t = await res.text().catch(() => '');
+    console.warn('claimer register non-OK', res.status, t);
+  }
 
   // Demo convenience: poll invoice status a few times (claimer may be slow)
   for (let i = 0; i < 5; i++) {

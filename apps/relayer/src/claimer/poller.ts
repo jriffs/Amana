@@ -2,27 +2,58 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { config } from '../config.js';
 import { getDb, schema } from '../db/client.js';
 import { logger } from '../logger.js';
-import { callOnDeposit } from '../stellar/onDeposit.js';
+import { callOnDeposit, getInvoiceAmountByMuxed } from '../stellar/onDeposit.js';
 
 let running = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
+/** Parse DB numeric / string into 7-decimal integer units (i128). */
+function parseAmount7Units(v: unknown): bigint {
+  const s = String(v ?? '').trim();
+  if (!s) throw new Error('empty amount');
+
+  // Pure integer or "123.0000000" → take integer part only (already in base units)
+  if (/^\d+(\.0+)?$/.test(s)) {
+    return BigInt(s.split('.')[0]!);
+  }
+
+  // Human decimal (e.g. "10.5") → 7-dec units
+  const neg = s.startsWith('-');
+  const body = neg ? s.slice(1) : s;
+  const [w, f = ''] = body.split('.');
+  const frac = (f + '0000000').slice(0, 7);
+  const units = BigInt(w || '0') * 10_000_000n + BigInt(frac);
+  return neg ? -units : units;
+}
+
 async function processOne(row: typeof schema.cctpTransfers.$inferSelect) {
   const db = getDb();
   const muxedId = row.muxedId;
-  const amount7 = row.amountStellar;
-  if (muxedId == null || amount7 == null) {
-    throw new Error('missing muxedId/amount');
+  if (muxedId == null) throw new Error('missing muxedId');
+
+  const muxed = BigInt(muxedId.toString());
+
+  // Prefer on-chain invoice amount (avoids register/DB scaling bugs)
+  let amount7: bigint;
+  const onChain = await getInvoiceAmountByMuxed(muxed);
+  if (onChain != null) {
+    amount7 = onChain;
+    if (row.amountStellar != null) {
+      const registered = parseAmount7Units(row.amountStellar);
+      if (registered !== onChain) {
+        logger.warn(
+          { registered: registered.toString(), onChain: onChain.toString(), muxed: muxed.toString() },
+          'registered amount ≠ on-chain; using on-chain'
+        );
+      }
+    }
+  } else if (row.amountStellar != null) {
+    amount7 = parseAmount7Units(row.amountStellar);
+  } else {
+    throw new Error('missing amount and invoice not found for muxed_id');
   }
 
-  // Optional: check Circle Iris attestation for burnTx
-  // GET https://iris-api-sandbox.circle.com/v2/messages/6?transactionHash={burnTx}
-  // For hackathon: try on_deposit; if InsufficientBalance, leave pending.
-
-  const amount7Big = BigInt(amount7.toString().replace('.', '')); 
-  // Prefer storing amount_stellar as integer string of 7-dec units in register API
-
-  const txHash = await callOnDeposit(BigInt(muxedId.toString()), amount7Big);
+  const txHash = await callOnDeposit(muxed, amount7);
 
   await db
     .update(schema.cctpTransfers)
@@ -34,7 +65,7 @@ async function processOne(row: typeof schema.cctpTransfers.$inferSelect) {
     })
     .where(eq(schema.cctpTransfers.id, row.id));
 
-  logger.info({ id: row.id.toString(), txHash }, 'CCTP claimed via on_deposit');
+  logger.info({ id: row.id.toString(), txHash, amount7: amount7.toString() }, 'CCTP claimed via on_deposit');
 }
 
 export async function claimOnce(): Promise<void> {

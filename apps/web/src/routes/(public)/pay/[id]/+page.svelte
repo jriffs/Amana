@@ -82,7 +82,7 @@
       {#if store.payment === "processing"}
         <PaymentProgress amount={store.invoice.amount} />
       {:else}
-        <PaymentPanel {store} {mock} onpay={pay} />
+        <PaymentPanel {store} {mock} onpay={pay} onsimulate={simulate} />
       {/if}
     </div>
   {/if}
