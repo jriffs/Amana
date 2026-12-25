@@ -11,7 +11,13 @@
     store,
     mock,
     onpay,
-  }: { store: PayStore; mock: PayMock; onpay: () => void } = $props();
+    onsimulate,   // ← add
+  }: {
+    store: PayStore;
+    mock: PayMock;
+    onpay: () => void;
+    onsimulate?: () => void;  // ← add
+  } = $props();
   const networkName = $derived(NETWORK_LABELS[store.network] ?? store.network);
   let selector: HTMLDivElement | undefined = $state();
   const busy = $derived(store.payment !== "idle");
@@ -97,7 +103,7 @@
         <Button
           variant="ghost"
           fullWidth
-          onclick={() => onpay(/* you need a simulate signal */)}
+          onclick={() => onsimulate?.()}
         >
           Simulate payment (demo)
         </Button>
