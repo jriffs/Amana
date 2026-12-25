@@ -4,6 +4,7 @@ import { config } from './config.js';
 import { logger } from './logger.js';
 import { startIndexer, stopIndexer } from './indexer/poller.js';
 import { closeDb } from './db/client.js';
+import { startClaimer, stopClaimer } from './claimer/poller.js';
 
 const port = config.PORT;
 
@@ -26,6 +27,11 @@ serve(
     logger.info(`Listening on http://0.0.0.0:${info.port}`);
     if (config.DATABASE_URL) {
       startIndexer();
+      if (config.DATABASE_URL && config.RELAYER_SECRET_KEY) {
+        startClaimer();
+      } else {
+        logger.warn('Claimer not started (need DATABASE_URL + RELAYER_SECRET_KEY)');
+      }
     } else {
       logger.warn('DATABASE_URL missing — indexer not started');
     }
@@ -35,6 +41,7 @@ serve(
 async function shutdown() {
   logger.info('Shutting down…');
   stopIndexer();
+  stopClaimer();
   await closeDb();
   process.exit(0);
 }

@@ -10,9 +10,24 @@ import {
 } from '$lib/stellar/amanaClient';
 import { mapContractInvoice, fromContractAmount } from '$lib/stellar/mapInvoice';
 
+import {
+  createWalletClient,
+  createPublicClient,
+  custom,
+  http,
+  formatUnits,
+  type Address
+} from 'viem';
+import { baseSepolia } from 'viem/chains';
+import { USDC_TESTNET, CHAIN_ID_TESTNET, type EvmSourceChain } from '@amana/cctp-helpers';
+import { submitCctpBurn } from '$lib/cctp/livePay';
+import { toContractAmount } from '$lib/stellar/mapInvoice';
+
 export interface PublicInvoice {
   id: string;
+  muxedId: string;
   amount: number;
+  amount7: string;
   /** 0–100. Needed for the release confirmation ("X liquid · Y to savings"). */
   saveRatio: number;
   status: InvoiceStatus;
@@ -34,7 +49,7 @@ export type PayMock =
   | undefined;
 
 export type InvoiceResult = { kind: 'ok'; invoice: PublicInvoice } | { kind: 'not-found' };
-export class InvalidSecretError extends Error {}
+export class InvalidSecretError extends Error { }
 
 export const NETWORK_LABELS: Record<string, string> = {
   base: 'Base',
@@ -44,17 +59,48 @@ export const NETWORK_LABELS: Record<string, string> = {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function toPublicInvoice(raw: Awaited<ReturnType<typeof getInvoice>>, idFallback: string): PublicInvoice {
+/** Normalize bindings InvoiceStatus → frontend string status */
+function normalizeStatus(raw: unknown): InvoiceStatus {
+  if (raw && typeof raw === 'object' && raw !== null && 'tag' in raw) {
+    return (raw as { tag: InvoiceStatus }).tag;
+  }
+  if (typeof raw === 'number') {
+    return (['Created', 'Funded', 'Released', 'Cancelled'] as const)[raw] ?? 'Created';
+  }
+  if (typeof raw === 'string' && (['Created', 'Funded', 'Released', 'Cancelled'] as const).includes(raw as InvoiceStatus)) {
+    return raw as InvoiceStatus;
+  }
+  return 'Created';
+}
+
+function toPublicInvoice(
+  raw: Awaited<ReturnType<typeof getInvoice>>,
+  idFallback: string
+): PublicInvoice {
   const mapped = mapContractInvoice(raw);
+
+  // Bindings field is muxed_id (snake_case), not muxedId
+  const muxed =
+    (raw as { muxed_id?: bigint | number | string }).muxed_id ?? idFallback;
+
+  const amountRaw = (raw as { amount?: bigint | number | string }).amount;
+  const amount7 =
+    typeof amountRaw === 'bigint'
+      ? amountRaw.toString()
+      : typeof amountRaw === 'number' || typeof amountRaw === 'string'
+        ? String(amountRaw)
+        : String(Math.round(mapped.amount * 10_000_000));
+
   return {
     id: mapped.id || idFallback,
+    muxedId: String(muxed),
     amount: mapped.amount,
+    amount7,
     saveRatio: mapped.saveRatio,
-    status: mapped.status,
-    // Contract has no display name; short address is fine for A3
+    status: normalizeStatus((raw as { status?: unknown }).status) || mapped.status,
     freelancerName:
-      typeof raw.freelancer === 'string'
-        ? `${raw.freelancer.slice(0, 4)}…${raw.freelancer.slice(-4)}`
+      typeof (raw as { freelancer?: string }).freelancer === 'string'
+        ? `${(raw as { freelancer: string }).freelancer.slice(0, 4)}…${(raw as { freelancer: string }).freelancer.slice(-4)}`
         : 'Freelancer',
     description: mapped.description
   };
@@ -81,6 +127,8 @@ export async function fetchPublicInvoice(
       invoice: {
         id,
         amount: 1000,
+        muxedId: id,
+        amount7: String(Math.round(10 * 10_000_000)), // match your mock amount
         saveRatio: 20,
         status,
         freelancerName: 'Adaeze Okafor',
@@ -111,42 +159,174 @@ export async function fetchPublicInvoice(
   }
 }
 
-// --- Client wallet (EVM) still mocked for A3; live CCTP is A4 ---
+const ERC20_BALANCE_ABI = [
+  {
+    type: 'function',
+    name: 'balanceOf',
+    stateMutability: 'view',
+    inputs: [{ name: 'account', type: 'address' }],
+    outputs: [{ type: 'uint256' }]
+  }
+] as const;
+
+function chainFromNetwork(network: string): EvmSourceChain {
+  if (network === 'arbitrum' || network === 'ethereum' || network === 'op') return network;
+  return 'base';
+}
 
 export async function connectWallet(): Promise<{ address: string }> {
-  await wait(900);
-  return { address: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F' };
+  if (typeof window === 'undefined' || !(window as any).ethereum) {
+    throw new Error('No EVM wallet found');
+  }
+  const wallet = createWalletClient({
+    chain: baseSepolia,
+    transport: custom((window as any).ethereum)
+  });
+  const [address] = await wallet.requestAddresses();
+  return { address };
 }
 
-let switched = false;
 export async function readWallet(
-  _address: string,
-  _network: string,
+  address: string,
+  network: string,
   mock: PayMock
 ): Promise<{ onNetwork: boolean; balance: number }> {
-  await wait(500);
+  if (mock === 'wrong-network') return { onNetwork: false, balance: 2500 };
+  if (mock === 'low-balance') return { onNetwork: true, balance: 0.01 };
+
+  const ethereum = (window as any).ethereum;
+  if (!ethereum) return { onNetwork: false, balance: 0 };
+
+  const chain = chainFromNetwork(network);
+  const chainId = CHAIN_ID_TESTNET[chain];
+  const publicClient = createPublicClient({
+    chain: baseSepolia, // extend later for multi-chain
+    transport: custom(ethereum)
+  });
+
+  const current = await publicClient.getChainId();
+  const onNetwork = current === chainId;
+
+  const bal = await publicClient.readContract({
+    address: USDC_TESTNET[chain] as Address,
+    abi: ERC20_BALANCE_ABI,
+    functionName: 'balanceOf',
+    args: [address as Address]
+  });
+
   return {
-    onNetwork: mock === 'wrong-network' ? switched : true,
-    balance: mock === 'low-balance' ? 420 : 2500
+    onNetwork,
+    balance: Number(formatUnits(bal, 6))
   };
 }
+
 export async function switchWalletNetwork(): Promise<void> {
-  await wait(700);
-  switched = true;
+  const ethereum = (window as any).ethereum;
+  if (!ethereum) throw new Error('No wallet');
+  try {
+    await ethereum.request({
+      method: 'wallet_switchEthereumChain',
+      params: [{ chainId: '0x14a34' }] // Base Sepolia 84532
+    });
+  } catch (e: any) {
+    if (e?.code === 4902) {
+      await ethereum.request({
+        method: 'wallet_addEthereumChain',
+        params: [
+          {
+            chainId: '0x14a34',
+            chainName: 'Base Sepolia',
+            nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 },
+            rpcUrls: ['https://sepolia.base.org'],
+            blockExplorerUrls: ['https://sepolia.basescan.org']
+          }
+        ]
+      });
+    } else {
+      throw e;
+    }
+  }
 }
 
-/** Step 1: the wallet signs and sends. Step 2 (`confirmPayment`): funds are secured for the invoice. */
+/** Live CCTP burn. Returns burn tx hash for claimer registration. */
 export async function sendPayment(
-  _invoice: PublicInvoice,
-  _network: string,
+  invoice: PublicInvoice,
+  network: string,
   mock: PayMock
-): Promise<void> {
-  await wait(1200);
+): Promise<{ burnTx?: string; mode: 'live' | 'simulate' }> {
   if (mock === 'pay-error') throw new Error('Payment rejected');
-  // Live CCTP burn is A4 — keep mock for demo until then
+
+  // Simulate path (button or ?mock) — no EVM burn
+  if (mock || !useLive()) {
+    return { mode: 'simulate' };
+  }
+
+  const amount7 = BigInt(invoice.amount7);
+  const { burnTx } = await submitCctpBurn({
+    amountStellar7: amount7,
+    chain: chainFromNetwork(network)
+  });
+  return { burnTx, mode: 'live' };
 }
-export async function confirmPayment(): Promise<void> {
-  await wait(3000);
+
+/**
+ * After sendPayment:
+ * - simulate → transfer USDC + on_deposit via /api/on-deposit
+ * - live → register pending with relayer (B4); optional short poll / force later
+ */
+export async function confirmPayment(
+  invoice: PublicInvoice,
+  sendResult: { burnTx?: string; mode: 'live' | 'simulate' }
+): Promise<void> {
+  if (sendResult.mode === 'simulate' || !sendResult.burnTx) {
+    const res = await fetch('/api/on-deposit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        muxedId: invoice.muxedId,
+        amount7: invoice.amount7,
+        skipTransfer: false
+      })
+    });
+    if (!res.ok) {
+      const t = await res.text();
+      throw new Error(`on_deposit failed: ${t}`);
+    }
+    return;
+  }
+
+  // Live burn done — register for B4 claimer (relayer must be running)
+  const relayerBase = import.meta.env.PUBLIC_RELAYER_URL || 'http://localhost:3001';
+  await fetch(`${relayerBase}/cctp/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      muxedId: invoice.muxedId,
+      amountStellar: invoice.amount7,
+      amountEvm: (BigInt(invoice.amount7) / 10n).toString(),
+      sourceChain: 'base',
+      burnTx: sendResult.burnTx
+    })
+  }).catch((e) => {
+    console.warn('claimer register failed — use force-claim later', e);
+  });
+
+  // Demo convenience: poll invoice status a few times (claimer may be slow)
+  for (let i = 0; i < 5; i++) {
+    await new Promise((r) => setTimeout(r, 4000));
+    try {
+      const { getInvoiceIdByMuxed, getInvoice } = await import('$lib/stellar/amanaClient');
+      const id = await getInvoiceIdByMuxed(BigInt(invoice.muxedId));
+      if (id != null) {
+        const inv = await getInvoice(id);
+        const publicInv = toPublicInvoice(inv, String(id));
+        if (publicInv.status === 'Funded' || publicInv.status === 'Released') return;
+      }
+    } catch {
+      /* keep waiting */
+    }
+  }
+  // Don't throw — UI can show "bridging…" and admin force-claim
 }
 
 export async function claimWithPasskey(): Promise<void> {

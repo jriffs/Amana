@@ -56,12 +56,29 @@ export class PayStore {
     if (!this.invoice) return false;
     this.payment = 'signing';
     try {
-      await sendPayment(this.invoice, this.network, mock);
+      const sendResult = await sendPayment(this.invoice, this.network, mock);
       this.payment = 'processing';
-      await confirmPayment();
+      await confirmPayment(this.invoice, sendResult);
       this.payment = 'funded';
       return true;
-    } catch { this.payment = 'idle'; return false; }
+    } catch (e) {
+      console.error(e);
+      this.payment = 'idle';
+      return false;
+    }
+  }
+
+  async paySimulate(): Promise<boolean> {
+    if (!this.invoice) return false;
+    this.payment = 'processing';
+    try {
+      await confirmPayment(this.invoice, { mode: 'simulate' });
+      this.payment = 'funded';
+      return true;
+    } catch {
+      this.payment = 'idle';
+      return false;
+    }
   }
 }
 
