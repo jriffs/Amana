@@ -25,6 +25,16 @@ const envSchema = z.object({
   ADMIN_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   USDC_SAC_ID: z.preprocess(emptyToUndefined, z.string().optional()),
   CLAIM_POLL_MS: z.coerce.number().int().positive().default(15_000),
+
+  // B4 full claimer
+  IRIS_API_URL: z
+    .string()
+    .url()
+    .default('https://iris-api-sandbox.circle.com'), // mainnet: https://iris-api.circle.com
+  CCTP_FORWARDER_ID: z
+    .string()
+    .min(1)
+    .default('CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ'), // testnet
 });
 
 export type Config = z.infer<typeof envSchema>;

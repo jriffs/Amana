@@ -82,6 +82,12 @@ app.post('/cctp/register', async (c) => {
   const amountEvm = body.amountEvm != null ? String(body.amountEvm) : null;
   const burnTx = String(body.burnTx || '');
   const sourceChain = String(body.sourceChain || 'base');
+  const sourceDomain =
+    body.sourceDomain != null
+      ? Number(body.sourceDomain)
+      : sourceChain.toLowerCase().includes('arbitrum')
+        ? 3
+        : 6;
 
   if (!config.DATABASE_URL) return c.json({ error: 'db not configured' }, 500);
 
@@ -104,6 +110,7 @@ app.post('/cctp/register', async (c) => {
       amountEvm,
       amountStellar,
       sourceChain,
+      sourceDomain,
       burnTx: burnTx || null,
       status: 'pending',
       attempts: 0,
@@ -153,6 +160,19 @@ app.post('/admin/claimer/tick', async (c) => {
   }
   await claimOnce();
   return c.json({ ok: true });
+});
+
+app.get('/cctp/transfers/:id', async (c) => {
+  if (!config.DATABASE_URL) return c.json({ error: 'db not configured' }, 500);
+  const id = BigInt(c.req.param('id'));
+  const db = getDb();
+  const [row] = await db
+    .select()
+    .from(schema.cctpTransfers)
+    .where(eq(schema.cctpTransfers.id, id))
+    .limit(1);
+  if (!row) return c.json({ error: 'not_found' }, 404);
+  return c.json(row);
 });
 
 /**

@@ -132,6 +132,10 @@ export const cctpTransfers = pgTable(
     amountStellar: numeric('amount_stellar', { precision: 20, scale: 7 }), // 7-dec
     sourceChain: text('source_chain'),
     burnTx: text('burn_tx'),
+    message: text('message'),           // hex CCTP message from Iris
+    attestation: text('attestation'),   // hex attestation from Iris
+    forwardTx: text('forward_tx'),      // Stellar tx hash of mint_and_forward
+    sourceDomain: integer('source_domain'), // e.g. 6 = Base
     status: text('status').notNull().default('pending'),
     onDepositTx: text('on_deposit_tx'),
     attempts: integer('attempts').notNull().default(0),

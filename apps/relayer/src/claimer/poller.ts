@@ -3,21 +3,16 @@ import { config } from '../config.js';
 import { getDb, schema } from '../db/client.js';
 import { logger } from '../logger.js';
 import { callOnDeposit, getInvoiceAmountByMuxed } from '../stellar/onDeposit.js';
+import { callMintAndForward } from '../stellar/mintAndForward.js';
+import { fetchAttestation, resolveSourceDomain } from '../cctp/iris.js';
 
 let running = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-/** Parse DB numeric / string into 7-decimal integer units (i128). */
 function parseAmount7Units(v: unknown): bigint {
   const s = String(v ?? '').trim();
   if (!s) throw new Error('empty amount');
-
-  // Pure integer or "123.0000000" → take integer part only (already in base units)
-  if (/^\d+(\.0+)?$/.test(s)) {
-    return BigInt(s.split('.')[0]!);
-  }
-
-  // Human decimal (e.g. "10.5") → 7-dec units
+  if (/^\d+(\.0+)?$/.test(s)) return BigInt(s.split('.')[0]!);
   const neg = s.startsWith('-');
   const body = neg ? s.slice(1) : s;
   const [w, f = ''] = body.split('.');
@@ -26,46 +21,119 @@ function parseAmount7Units(v: unknown): bigint {
   return neg ? -units : units;
 }
 
-async function processOne(row: typeof schema.cctpTransfers.$inferSelect) {
-  const db = getDb();
-  const muxedId = row.muxedId;
-  if (muxedId == null) throw new Error('missing muxedId');
-
-  const muxed = BigInt(muxedId.toString());
-
-  // Prefer on-chain invoice amount (avoids register/DB scaling bugs)
-  let amount7: bigint;
-  const onChain = await getInvoiceAmountByMuxed(muxed);
-  if (onChain != null) {
-    amount7 = onChain;
-    if (row.amountStellar != null) {
-      const registered = parseAmount7Units(row.amountStellar);
-      if (registered !== onChain) {
-        logger.warn(
-          { registered: registered.toString(), onChain: onChain.toString(), muxed: muxed.toString() },
-          'registered amount ≠ on-chain; using on-chain'
-        );
-      }
-    }
-  } else if (row.amountStellar != null) {
-    amount7 = parseAmount7Units(row.amountStellar);
-  } else {
-    throw new Error('missing amount and invoice not found for muxed_id');
+async function resolveAmount7(
+  row: typeof schema.cctpTransfers.$inferSelect
+): Promise<bigint> {
+  const muxed = row.muxedId != null ? BigInt(row.muxedId.toString()) : null;
+  if (muxed != null) {
+    const onChain = await getInvoiceAmountByMuxed(muxed);
+    if (onChain != null) return onChain;
   }
+  if (row.amountStellar != null) return parseAmount7Units(row.amountStellar);
+  throw new Error('missing amount and invoice not found for muxed_id');
+}
+
+/** pending → attested */
+async function stepAttest(row: typeof schema.cctpTransfers.$inferSelect) {
+  if (!row.burnTx) throw new Error('missing burn_tx');
+  const domain = resolveSourceDomain(row.sourceChain, row.sourceDomain);
+  const msg = await fetchAttestation(domain, row.burnTx);
+  if (!msg) {
+    // not ready — leave pending, no error
+    return false;
+  }
+
+  const db = getDb();
+  await db
+    .update(schema.cctpTransfers)
+    .set({
+      status: 'attested',
+      message: msg.message,
+      attestation: msg.attestation,
+      sourceDomain: domain,
+      lastError: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.cctpTransfers.id, row.id));
+
+  logger.info({ id: row.id.toString(), domain }, 'CCTP attested (Iris complete)');
+  return true;
+}
+
+/** attested → forwarded */
+async function stepForward(row: typeof schema.cctpTransfers.$inferSelect) {
+  if (!row.message || !row.attestation) {
+    throw new Error('attested row missing message/attestation');
+  }
+
+  let forwardTx: string;
+  try {
+    forwardTx = await callMintAndForward(row.message, row.attestation);
+  } catch (e: any) {
+    const msg = String(e?.message || e);
+    if (msg.startsWith('forward_already_done')) {
+      forwardTx = row.forwardTx || 'already_done';
+    } else {
+      throw e;
+    }
+  }
+
+  const db = getDb();
+  await db
+    .update(schema.cctpTransfers)
+    .set({
+      status: 'forwarded',
+      forwardTx,
+      lastError: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.cctpTransfers.id, row.id));
+
+  logger.info({ id: row.id.toString(), forwardTx }, 'CCTP forwarded (mint_and_forward)');
+  return true;
+}
+
+/** forwarded → claimed */
+async function stepClaim(row: typeof schema.cctpTransfers.$inferSelect) {
+  if (row.muxedId == null) throw new Error('missing muxedId');
+  const muxed = BigInt(row.muxedId.toString());
+  const amount7 = await resolveAmount7(row);
 
   const txHash = await callOnDeposit(muxed, amount7);
 
+  const db = getDb();
   await db
     .update(schema.cctpTransfers)
     .set({
       status: 'claimed',
       onDepositTx: txHash,
+      lastError: null,
       updatedAt: new Date(),
-      lastError: null
     })
     .where(eq(schema.cctpTransfers.id, row.id));
 
-  logger.info({ id: row.id.toString(), txHash, amount7: amount7.toString() }, 'CCTP claimed via on_deposit');
+  logger.info(
+    { id: row.id.toString(), txHash, amount7: amount7.toString() },
+    'CCTP claimed via on_deposit'
+  );
+  return true;
+}
+
+async function processOne(row: typeof schema.cctpTransfers.$inferSelect) {
+  // Advance one step per tick (keeps retries simple and avoids long lockups)
+  switch (row.status) {
+    case 'pending':
+      await stepAttest(row);
+      break;
+    case 'attested':
+      await stepForward(row);
+      break;
+    case 'forwarded':
+      await stepClaim(row);
+      break;
+    default:
+      break;
+  }
 }
 
 export async function claimOnce(): Promise<void> {
@@ -84,19 +152,27 @@ export async function claimOnce(): Promise<void> {
         .update(schema.cctpTransfers)
         .set({
           attempts: sql`${schema.cctpTransfers.attempts} + 1`,
-          updatedAt: new Date()
+          updatedAt: new Date(),
         })
         .where(eq(schema.cctpTransfers.id, row.id));
 
       await processOne(row);
     } catch (err: any) {
-      logger.warn({ err: err?.message, id: row.id.toString() }, 'claim attempt failed');
+      const message = String(err?.message || err);
+      logger.warn({ err: message, id: row.id.toString(), status: row.status }, 'claim step failed');
+
+      // InsufficientBalance on on_deposit: keep forwarded, retry later
+      const soft =
+        message.includes('pending_funds') ||
+        message.includes('InsufficientBalance') ||
+        message.includes('#10');
+
       await db
         .update(schema.cctpTransfers)
         .set({
-          lastError: String(err?.message || err),
-          status: (row.attempts ?? 0) > 20 ? 'failed' : row.status,
-          updatedAt: new Date()
+          lastError: message,
+          status: !soft && (row.attempts ?? 0) > 40 ? 'failed' : row.status,
+          updatedAt: new Date(),
         })
         .where(eq(schema.cctpTransfers.id, row.id));
     }
@@ -107,7 +183,7 @@ export function startClaimer() {
   if (running) return;
   running = true;
   const ms = config.CLAIM_POLL_MS ?? 15_000;
-  logger.info({ ms }, 'Starting CCTP claimer');
+  logger.info({ ms }, 'Starting CCTP claimer (pending→attested→forwarded→claimed)');
 
   const loop = async () => {
     if (!running) return;
