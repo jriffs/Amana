@@ -48,6 +48,155 @@ export type PayMock =
   | 'unpaid'
   | undefined;
 
+
+export type CctpTransferStatus =
+  | 'pending'
+  | 'attested'
+  | 'forwarded'
+  | 'claimed'
+  | 'failed';
+
+export type SettlementStepId =
+  | 'sent'
+  | 'attesting'
+  | 'forwarding'
+  | 'secured';
+
+export interface CctpStatusResponse {
+  muxedId: string;
+  transfer: {
+    id: string;
+    status: CctpTransferStatus;
+    burnTx: string | null;
+    forwardTx: string | null;
+    onDepositTx: string | null;
+    attempts: number;
+    lastError: string | null;
+    updatedAt: string | null;
+    createdAt: string | null;
+  } | null;
+  invoice: {
+    id: string;
+    status: InvoiceStatus;
+    amount: string | null;
+    fundedAt: string | null;
+    releasedAt: string | null;
+  } | null;
+}
+
+const TRACK_KEY = (muxedId: string) => `amana:pay:${muxedId}`;
+
+export function savePaymentTrack(muxedId: string, burnTx: string) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      TRACK_KEY(muxedId),
+      JSON.stringify({ burnTx, startedAt: Date.now() })
+    );
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+export function loadPaymentTrack(
+  muxedId: string
+): { burnTx: string; startedAt: number } | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(TRACK_KEY(muxedId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { burnTx?: string; startedAt?: number };
+    if (!parsed?.burnTx) return null;
+    return { burnTx: parsed.burnTx, startedAt: parsed.startedAt ?? Date.now() };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPaymentTrack(muxedId: string) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(TRACK_KEY(muxedId));
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function fetchCctpStatus(muxedId: string): Promise<CctpStatusResponse> {
+  const res = await fetch(`/api/cctp/status/${encodeURIComponent(muxedId)}`);
+  if (!res.ok) {
+    const t = await res.text().catch(() => '');
+    throw new Error(`status ${res.status}: ${t.slice(0, 200)}`);
+  }
+  return (await res.json()) as CctpStatusResponse;
+}
+
+/** Map claimer + invoice → UI step index 0..3 and labels */
+export function settlementFromStatus(data: CctpStatusResponse): {
+  activeStep: SettlementStepId;
+  canRelease: boolean;
+  failed: boolean;
+  lastError: string | null;
+  invoiceStatus: InvoiceStatus | null;
+} {
+  const inv = data.invoice?.status ?? null;
+  const t = data.transfer?.status;
+
+  if (inv === 'Released') {
+    return {
+      activeStep: 'secured',
+      canRelease: false,
+      failed: false,
+      lastError: null,
+      invoiceStatus: inv,
+    };
+  }
+  if (inv === 'Funded' || t === 'claimed') {
+    return {
+      activeStep: 'secured',
+      canRelease: inv === 'Funded' || inv === null, // null: indexer lag; still allow if claimed
+      failed: false,
+      lastError: null,
+      invoiceStatus: inv,
+    };
+  }
+  if (t === 'failed') {
+    return {
+      activeStep: 'attesting',
+      canRelease: false,
+      failed: true,
+      lastError: data.transfer?.lastError ?? 'Settlement failed',
+      invoiceStatus: inv,
+    };
+  }
+  if (t === 'forwarded') {
+    return {
+      activeStep: 'forwarding',
+      canRelease: false,
+      failed: false,
+      lastError: null,
+      invoiceStatus: inv,
+    };
+  }
+  if (t === 'attested') {
+    return {
+      activeStep: 'attesting',
+      canRelease: false,
+      failed: false,
+      lastError: null,
+      invoiceStatus: inv,
+    };
+  }
+  // pending or no transfer yet (but we know burn happened)
+  return {
+    activeStep: 'sent',
+    canRelease: false,
+    failed: false,
+    lastError: null,
+    invoiceStatus: inv,
+  };
+}
+
 export type InvoiceResult = { kind: 'ok'; invoice: PublicInvoice } | { kind: 'not-found' };
 export class InvalidSecretError extends Error { }
 
@@ -285,8 +434,8 @@ export async function confirmPayment(
       body: JSON.stringify({
         muxedId: invoice.muxedId,
         amount7: invoice.amount7,
-        skipTransfer: false
-      })
+        skipTransfer: false,
+      }),
     });
     if (!res.ok) {
       const t = await res.text();
@@ -295,9 +444,8 @@ export async function confirmPayment(
     return;
   }
 
-  // Live burn done — register for B4 claimer (relayer must be running)
-  const relayerBase = import.meta.env.PUBLIC_RELAYER_URL || 'http://localhost:3001';
-  await fetch(`${relayerBase}/cctp/register`, {
+  // Live: register with claimer, persist track marker, return immediately
+  const res = await fetch('/api/cctp/register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -305,28 +453,21 @@ export async function confirmPayment(
       amountStellar: invoice.amount7,
       amountEvm: (BigInt(invoice.amount7) / 10n).toString(),
       sourceChain: 'base',
-      burnTx: sendResult.burnTx
-    })
+      sourceDomain: 6,
+      burnTx: sendResult.burnTx,
+    }),
   }).catch((e) => {
-    console.warn('claimer register failed — use force-claim later', e);
+    console.warn('claimer register failed', e);
+    return null;
   });
 
-  // Demo convenience: poll invoice status a few times (claimer may be slow)
-  for (let i = 0; i < 5; i++) {
-    await new Promise((r) => setTimeout(r, 4000));
-    try {
-      const { getInvoiceIdByMuxed, getInvoice } = await import('$lib/stellar/amanaClient');
-      const id = await getInvoiceIdByMuxed(BigInt(invoice.muxedId));
-      if (id != null) {
-        const inv = await getInvoice(id);
-        const publicInv = toPublicInvoice(inv, String(id));
-        if (publicInv.status === 'Funded' || publicInv.status === 'Released') return;
-      }
-    } catch {
-      /* keep waiting */
-    }
+  if (res && !res.ok) {
+    const t = await res.text().catch(() => '');
+    console.warn('claimer register non-OK', res.status, t);
   }
-  // Don't throw — UI can show "bridging…" and admin force-claim
+
+  savePaymentTrack(invoice.muxedId, sendResult.burnTx);
+  // Settlement continues in background; UI polls /api/cctp/status
 }
 
 export async function claimWithPasskey(): Promise<void> {

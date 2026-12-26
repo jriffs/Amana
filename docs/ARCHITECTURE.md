@@ -1,7 +1,7 @@
 # AmanaCore Architecture
 
-**Date:** 18 December 2026  
-**Status:** Phase 2 (Minimal Viable Contract) — happy-path lifecycle implemented
+**Date:** 25 December 2026  
+**Status:** Phase 2 contract + Phase 4/B4 live CCTP claimer path
 
 ---
 
@@ -19,6 +19,13 @@ contracts/
 │       └── test.rs      # Full lifecycle + auth unit tests
 └── yield-adapters/      # External adapter clients (DeFindex, Blend)
     └── src/lib.rs
+
+apps/
+├── web/                 # SvelteKit client (pay, release, Passkey app)
+└── relayer/             # Indexer + CCTP claimer + status API
+
+packages/
+└── cctp-helpers/        # EVM burn encode, hook data, 6↔7 decimals
 ```
 
 ---
@@ -56,11 +63,25 @@ Cancelled                 (yield supplied)
 | `get_*` | none | — | Views |
 | `set_paused` / `set_yield_adapter` | admin | — | |
 
-\* Deposit-claim security (event proofs / restricted relayer) refined post-MVP.
+\* In production, prefer relayer-only or proof-of-mint. Live path today: relayer calls `on_deposit` after CCTP forward.
 
 ---
 
-## 4. Accounting on Release
+## 4. Cross-chain deposit path (Phase 4 / B4)
+
+```
+EVM burn (depositForBurnWithHook)
+    → POST /cctp/register (pending)
+    → Iris attestation (attested)
+    → CctpForwarder.mint_and_forward (forwarded)
+    → AmanaCore.on_deposit (claimed / invoice Funded)
+```
+
+Client UX is **async**: `/pay/{muxedId}` becomes a settlement status page after burn; release is enabled only when the invoice is Funded. Details: `docs/PHASE-4.md`.
+
+---
+
+## 5. Accounting on Release
 
 ```
 total = redeemed yield shares (1:1 with principal in mock)
@@ -74,7 +95,7 @@ liquid  = total - savings
 
 ---
 
-## 5. Storage Keys
+## 6. Storage Keys
 
 | Key | Storage | Purpose |
 |-----|---------|---------|
@@ -90,7 +111,7 @@ liquid  = total - savings
 
 ---
 
-## 6. Events
+## 7. Events
 
 | Event topic | When |
 |-------------|------|
@@ -103,7 +124,7 @@ liquid  = total - savings
 
 ---
 
-## 7. Yield Adapter (Phase 2)
+## 8. Yield Adapter (Phase 2)
 
 `MockYieldAdapter` — in-contract, 1 share = 1 USDC (7 decimals).
 
@@ -117,7 +138,7 @@ interface via the `yield-adapters` crate and are selected through
 
 ---
 
-## 8. Claim Secret Flow
+## 9. Claim Secret Flow
 
 1. `create_invoice` generates 32 random bytes (`env.prng()`).
 2. Only `SHA-256(secret)` is stored (`claim_hash`).
@@ -127,15 +148,16 @@ interface via the `yield-adapters` crate and are selected through
 
 ---
 
-## 9. Muxed Deposit Routing
+## 10. Muxed Deposit Routing
 
 - `muxed_id == invoice_id` in v1 (monotonic, unique).
 - Off-chain: derive W-address from contract address + muxed_id.
 - `on_deposit(muxed_id, amount)` looks up the invoice and credits it.
+- Live funding is driven by the relayer claimer after CCTP forward, not by the browser waiting on Iris.
 
 ---
 
-## 10. Phase 2 Exit Criteria Checklist
+## 11. Phase 2 Exit Criteria Checklist
 
 - [x] `create_invoice` — PRNG secret, hash, muxed allocation, events
 - [x] `on_deposit` — status check, exact amount, yield supply, events
@@ -147,22 +169,17 @@ interface via the `yield-adapters` crate and are selected through
 - [x] Authorization rules enforced
 - [x] Free / allocated accounting (liquid vs savings) correct
 - [x] Unit tests cover happy path + major error cases
-- [ ] Live testnet deployment (requires proper Rust/stellar-cli toolchain)
+- [ ] Live testnet deployment hardening (ongoing with Phase 4/B4)
 
 ---
 
-## 11. Known Limitations (Phase 2)
+## 12. Known Limitations
 
-1. **No real SAC transfers** — mock only tracks virtual balances. Wire
-   `token::Client` transfers in Phase 3/4 once USDC SAC address is live.
-2. **Mock yield = 0 APY** — shares are 1:1 with principal. Swap adapter
-   for DeFindex when testnet vault is stable.
-3. **`on_deposit` is permissionless** — anyone can call it with the right
-   muxed_id + amount. Production should verify token arrival (balance
-   delta or CCTP attestation) before crediting.
-4. **Toolchain** — source targets modern soroban-sdk; build needs Rust
-   ≥ 1.84 + stellar-cli.
+1. **SAC transfers** — production path still evolving; claimer assumes USDC arrives on AmanaCore via CctpForwarder.
+2. **Mock yield = 0 APY** — shares are 1:1 with principal. Swap adapter for DeFindex when testnet vault is stable.
+3. **`on_deposit` is permissionless** — relayer performs the live call; on-chain auth should be tightened post-MVP.
+4. **Toolchain** — source targets modern soroban-sdk; build needs Rust ≥ 1.84 + stellar-cli.
 
 ---
 
-*Next: Phase 3 — Passkey Smart Account Kit + OpenZeppelin Relayer gas sponsorship.*
+*See also: `docs/PHASE-4.md` (CCTP + claimer + async pay UX), `TECHNICAL-ROADMAP.md` (B4 complete).*

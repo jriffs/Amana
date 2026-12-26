@@ -8,6 +8,13 @@
       "when": 1798062053250,
       "tag": "0000_nostalgic_iron_lad",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798215300017,
+      "tag": "0001_whole_leper_queen",
+      "breakpoints": true
     }
   ]
 }
