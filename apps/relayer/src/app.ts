@@ -176,6 +176,66 @@ app.get('/cctp/transfers/:id', async (c) => {
 });
 
 /**
+ * Client status page polls this by muxed id.
+ * Returns latest CCTP transfer + invoice row (if indexed).
+ */
+app.get('/cctp/status/:muxedId', async (c) => {
+  if (!config.DATABASE_URL) return c.json({ error: 'db not configured' }, 500);
+
+  let muxedId: bigint;
+  try {
+    muxedId = BigInt(c.req.param('muxedId'));
+  } catch {
+    return c.json({ error: 'invalid_muxed_id' }, 400);
+  }
+
+  const db = getDb();
+
+  const transfers = await db
+    .select()
+    .from(schema.cctpTransfers)
+    .where(eq(schema.cctpTransfers.muxedId, muxedId))
+    .orderBy(desc(schema.cctpTransfers.id))
+    .limit(1);
+
+  const transfer = transfers[0] ?? null;
+
+  const invoices = await db
+    .select()
+    .from(schema.invoices)
+    .where(eq(schema.invoices.muxedId, muxedId))
+    .limit(1);
+
+  const invoice = invoices[0] ?? null;
+
+  return c.json({
+    muxedId: muxedId.toString(),
+    transfer: transfer
+      ? {
+          id: transfer.id.toString(),
+          status: transfer.status,
+          burnTx: transfer.burnTx,
+          forwardTx: transfer.forwardTx ?? null,
+          onDepositTx: transfer.onDepositTx,
+          attempts: transfer.attempts,
+          lastError: transfer.lastError,
+          updatedAt: transfer.updatedAt,
+          createdAt: transfer.createdAt,
+        }
+      : null,
+    invoice: invoice
+      ? {
+          id: invoice.id.toString(),
+          status: invoice.status,
+          amount: invoice.amount,
+          fundedAt: invoice.fundedAt,
+          releasedAt: invoice.releasedAt,
+        }
+      : null,
+  });
+});
+
+/**
  * Root — tiny landing so Render health checks / browsers don't 404.
  */
 app.get('/', (c) => {
