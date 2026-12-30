@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { REVIEW_WINDOWS } from './createInvoice';
   import { Button, Card, MoneyText } from '$lib/components/ui';
   import { formatMoney } from '$lib/utils/format';
   import { parseAmount, splitAmounts, type InvoiceDraft } from './createInvoice';
@@ -19,7 +20,7 @@
       <div><dt>You receive</dt><dd>${formatMoney(split.liquid)} liquid · ${formatMoney(split.savings)} goes to savings</dd></div>
       {#if draft.description.trim()}<div><dt>Description</dt><dd>{draft.description}</dd></div>{/if}
       {#if draft.milestones.some((m) => m.title.trim())}<div><dt>Milestones</dt><dd>{draft.milestones.filter((m) => m.title.trim()).length}</dd></div>{/if}
-      {#if draft.autoReleaseEnabled}<div><dt>Auto-release</dt><dd>After {draft.reviewWindowHours} hours{draft.autoReleaseMaxUsd.trim() ? `, up to ${draft.autoReleaseMaxUsd} USDC` : ''}</dd></div>{/if}
+      {#if draft.autoReleaseEnabled}<div><dt>Auto-release</dt><dd>After {REVIEW_WINDOWS.find((o) => o.value === draft.reviewWindowMinutes)?.label}{draft.autoReleaseMaxUsd.trim() ? `, up to ${draft.autoReleaseMaxUsd} USDC` : ''}</dd></div>{/if}
       {#if draft.clientNote.trim()}<div><dt>Client note</dt><dd>{draft.clientNote}</dd></div>{/if}
     </dl>
   </Card>

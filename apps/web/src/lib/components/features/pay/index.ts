@@ -6,3 +6,4 @@ export { default as SettlementStatus } from './SettlementStatus.svelte';
 export { default as ReleasePanel } from './ReleasePanel.svelte';
 export { PayStore, ReleaseStore } from './pay.svelte';
 export type { PayMock } from './pay.service';
+export { default as TermsCard } from './TermsCard.svelte';

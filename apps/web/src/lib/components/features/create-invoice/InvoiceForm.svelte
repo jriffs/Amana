@@ -7,8 +7,7 @@
   import {
     DESCRIPTION_MAX,
     parseAmount,
-    type InvoiceDraft,
-  } from "./createInvoice";
+    type InvoiceDraft, REVIEW_WINDOWS } from "./createInvoice";
 
   type Props = {
     draft: InvoiceDraft;
@@ -36,17 +35,6 @@
       ? "Keep the description to 80 characters or fewer"
       : undefined,
   );
-  const hours = $derived(Number(draft.reviewWindowHours));
-  /* const hoursError = $derived(
-    draft.autoReleaseEnabled && !(Number.isInteger(hours) && hours >= 1 && hours <= 168)
-      ? "Enter a whole number from 1 to 168" : undefined,
-  ); */
-  const hoursError = $derived(
-    draft.autoReleaseEnabled &&
-      !(Number.isInteger(hours) && hours >= 0 && hours <= 168)
-      ? "Enter a whole number from 0 to 168 (0 = immediate for demos)"
-      : undefined,
-  );
   const maxError = $derived(
     draft.autoReleaseEnabled &&
       draft.autoReleaseMaxUsd.trim() &&
@@ -58,7 +46,7 @@
     draft.autoReleaseEnabled && !draft.milestones.some((m) => m.title.trim()),
   );
   const invalid = $derived(
-    amount <= 0 || !!descError || !!hoursError || !!maxError || needsMilestone,
+    amount <= 0 || !!descError ||  !!maxError || needsMilestone,
   );
 
   function addMilestone() {
@@ -161,13 +149,12 @@
       release manually)
     </label>
     {#if draft.autoReleaseEnabled}
-      <Input
-        label="Review window (hours)"
-        bind:value={draft.reviewWindowHours}
-        placeholder="24"
-        error={hoursError}
-        disabled={submitting}
-      />
+      <label class="window">
+        Review window
+        <select bind:value={draft.reviewWindowMinutes} disabled={submitting}>
+          {#each REVIEW_WINDOWS as o}<option value={o.value}>{o.label}</option>{/each}
+        </select>
+      </label>
       <Input
         label="Auto-release max (USDC, optional)"
         bind:value={draft.autoReleaseMaxUsd}
@@ -196,6 +183,8 @@
 </form>
 
 <style>
+  .window { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+  .window select { min-height: 44px; padding: 0 12px; font: inherit; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-input); }
   .form {
     display: flex;
     flex-direction: column;

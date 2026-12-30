@@ -18,7 +18,7 @@ export interface InvoiceDraft {
   clientNote: string;
   milestones: MilestoneDraft[];
   autoReleaseEnabled: boolean;
-  reviewWindowHours: string; // was number — Input binds strings
+  reviewWindowMinutes: string; // one of REVIEW_WINDOWS
   autoReleaseMaxUsd: string; // Human USDC; empty = no cap
 }
 
@@ -35,6 +35,16 @@ export interface CreatedInvoice {
   warnings?: string[];
 }
 
+export const REVIEW_WINDOWS = [
+  { value: '10', label: '10 minutes' },
+  { value: '30', label: '30 minutes' },
+  { value: '60', label: '1 hour' },
+  { value: '360', label: '6 hours' },
+  { value: '1440', label: '24 hours' },
+  { value: '4320', label: '3 days' },
+  { value: '10080', label: '7 days' }
+];
+
 export const DESCRIPTION_MAX = 80;
 export const DEFAULT_SAVE_RATIO = 20;
 export const emptyDraft = (): InvoiceDraft => ({
@@ -44,7 +54,7 @@ export const emptyDraft = (): InvoiceDraft => ({
   clientNote: '',
   milestones: [],
   autoReleaseEnabled: false,
-  reviewWindowHours: '24',
+  reviewWindowMinutes: '1440',
   autoReleaseMaxUsd: '',
 });
 export const parseAmount = (s: string) => Number(s.replace(/,/g, '')) || 0;
@@ -164,24 +174,36 @@ export async function createInvoice(
       }
     }
 
-    // Hand the secret to the server only once the policy and a milestone are in place.
-    let autoReleaseOn = false;
-    if (draft.autoReleaseEnabled) {
+    // Saving the policy also locks the terms, so it runs for every invoice, after the milestones.
+    const wantAuto = draft.autoReleaseEnabled && milestonesSaved;
+    let locked = false;
+    for (let attempt = 0; attempt < 3 && !locked; attempt++) {
       try {
-        if (!milestonesSaved) throw new Error('no milestones');
+        if (attempt) await new Promise((r) => setTimeout(r, 2000));
         await indexer.setInvoicePolicy(id, {
-          autoReleaseEnabled: true,
-          reviewWindowHours: Math.max(0, Math.min(168, Number(draft.reviewWindowHours) || 24)),
+          autoReleaseEnabled: wantAuto,
+          reviewWindowHours: Math.max(10, Number(draft.reviewWindowMinutes) || 1440) / 60,
           autoReleaseMaxUsd: draft.autoReleaseMaxUsd.trim()
             ? parseAmount(draft.autoReleaseMaxUsd)
             : null,
           autoReleaseConfidenceMin: 0.85
         });
+        locked = true;
+      } catch (e) {
+        console.error('[createInvoice] saving terms failed', e);
+      }
+    }
+    if (!locked) warnings.push('The terms weren’t saved, so your client can’t pay this invoice. Create a new one.');
+
+    let autoReleaseOn = false;
+    if (draft.autoReleaseEnabled) {
+      try {
+        if (!wantAuto || !locked) throw new Error('terms not saved');
         await storeClaimSecretWithRetry(id, secretHex);
         autoReleaseOn = true;
       } catch (e) {
         console.error('[createInvoice] auto-release setup failed', e);
-        warnings.push('Auto-release is off because it couldn’t be set up. Release manually.');
+        warnings.push('Auto-release couldn’t be set up. Release manually.');
       }
     }
 

@@ -8,13 +8,17 @@
     PaymentPanel,
     PaymentProgress,
     SettlementStatus,
+    TermsCard,
     PayStore,
     type PayMock,
   } from '$lib/components/features/pay';
+  import { useLive } from '$lib/stellar/liveFlag';
   import { routes } from '$lib/config/navigation';
   import { formatMoney } from '$lib/utils/format';
 
   const store = new PayStore();
+  // Mock mode has no relayer to read terms from.
+  let agreed = $state(!useLive());
   const id = $derived(page.params.id ?? '');
   const mock = dev ? ((page.url.searchParams.get('mock') as PayMock) ?? undefined) : undefined;
 
@@ -100,9 +104,12 @@
   {:else}
     <div class="stack">
       <InvoiceSummary invoice={store.invoice} />
+      {#if useLive() && store.payment !== 'processing'}
+        <TermsCard invoiceId={store.invoice.id} bind:agreed />
+      {/if}
       {#if store.payment === 'processing'}
         <PaymentProgress amount={store.invoice.amount} />
-      {:else}
+      {:else if agreed}
         <PaymentPanel {store} {mock} onpay={pay} onsimulate={simulate} />
       {/if}
     </div>

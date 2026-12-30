@@ -53,5 +53,7 @@ export interface Invoice {
   autoReleaseMaxUsd?: number;
   autoReleaseConfidenceMin?: number;
   reviewWindowHours?: number;
+  /** Milestones and auto-release policy are final. */
+  termsLocked?: boolean;
   milestones?: Milestone[]; // optional embed on detail
 }

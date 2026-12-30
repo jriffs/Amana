@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Button, Card, toast } from '$lib/components/ui';
+  import { Button, toast } from '$lib/components/ui';
   import { indexer } from '$lib/indexer/client';
   import type { Invoice, Milestone } from '$lib/types';
   import { useClock } from '$lib/utils/clock.svelte';
@@ -44,15 +44,42 @@
   const elapsed = $derived(Math.min(1, Math.max(0, 1 - left / windowMs)));
   const own = $derived(run && target && run.milestoneId === target.id ? run : null);
   const needed = $derived(Math.round((policy?.autoReleaseConfidenceMin ?? 0.85) * 100));
+  const autoOn = $derived(!!policy?.autoReleaseEnabled);
   const outcome = $derived(
     target?.status === 'auto_released' ? 'Released automatically'
     : target?.status === 'accepted' ? 'The client accepted, so this milestone won’t auto-release'
     : target?.status === 'rejected' ? 'The client asked for changes, so auto-release is stopped'
+    : own?.guardrailResult === 'passed' ? 'This milestone passed. Release waits for every milestone'
+    : autoOn && milestones.some((m) => m.status === 'pending' || m.status === 'rejected') ? 'Waiting for every milestone to be delivered'
     : own?.guardrailResult === 'deferred_to_client' ? `Left to the client: ${why}`
     : own?.guardrailResult === 'failed_guardrail' || own?.guardrailResult === 'error'
       ? 'The automatic check failed. The client can release manually'
     : ''
   );
+
+  const windowLabel = $derived(
+    windowMs < 3_600_000 ? `${Math.round(windowMs / 60_000)} min` : `${Math.round(windowMs / 3_600_000)} h`
+  );
+  const shown = $derived(run?.recommendation ? run : null);
+  const pct = $derived(Math.round((shown?.confidence ?? 0) * 100));
+  const broken = $derived(
+    target?.status === 'submitted' && (own?.guardrailResult === 'error' || own?.guardrailResult === 'failed_guardrail')
+  );
+  const VERDICT: Record<string, string> = {
+    release: 'Approved for release', partial: 'Partly done', hold: 'Not approved'
+  };
+  const steps = $derived.by(() => {
+    if (!target?.submittedAt) return [];
+    const waiting = target.status === 'submitted' && left > 0;
+    const list = [{ name: 'Delivered', sub: formatDateTime(target.submittedAt), done: true }];
+    if (!autoOn) return list;
+    return [
+      ...list,
+      { name: `Review window (${windowLabel})`, sub: waiting ? `${duration(left)} left` : `Ended ${formatDateTime(new Date(due).toISOString())}`, done: !waiting },
+      { name: 'AI decision', sub: broken ? 'Check failed' : own?.recommendation ? VERDICT[own.recommendation] : waiting ? 'After the window' : 'Due now', done: !!own?.recommendation },
+      { name: 'Release', sub: target.status === 'auto_released' ? 'By policy' : own?.guardrailResult === 'deferred_to_client' ? 'Left to the client' : 'Needs every milestone', done: target.status === 'auto_released' }
+    ];
+  });
 
   function duration(ms: number) {
     const mins = Math.ceil(ms / 60_000);
@@ -87,81 +114,81 @@
   });
 </script>
 
+{#if broken}
+  <div class="alert" role="status">
+    <span class="mark" aria-hidden="true">!</span>
+    <div>
+      <b>The AI check didn’t finish</b>
+      <p>The payment is still in escrow. {own?.guardrailResult === 'error' ? 'The check will be tried again, and the' : 'The'} client can release it manually.</p>
+    </div>
+  </div>
+{/if}
+
 {#if run || canAsk || target}
-  <Card padding="md">
-    <h3 class="h">Auto-release and AI review</h3>
-    {#if policy && !policy.autoReleaseEnabled}
-      <p class="sub">Auto-release is off for this invoice. The client releases manually.</p>
-    {/if}
-    {#if target?.submittedAt}
-      <ol class="steps">
-        <li class="done">
-          <b>Delivered</b>
-          <span>{target.title} · {formatDateTime(target.submittedAt)}</span>
-        </li>
-        {#if policy?.autoReleaseEnabled}
-          {@const waiting = target.status === 'submitted' && left > 0}
-          <li class:done={!waiting}>
-            <b>Review window ({policy.reviewWindowHours ?? 24} h)</b>
-            {#if waiting}
-              <span>{duration(left)} left. AI check due {formatDateTime(new Date(due).toISOString())}</span>
-              <progress max="1" value={elapsed} aria-label="Review window elapsed"></progress>
-            {:else if target.status === 'submitted' || target.status === 'auto_released'}
-              <span>Ended {formatDateTime(new Date(due).toISOString())}</span>
-            {:else}
-              <span>Closed by the client’s review</span>
-            {/if}
-          </li>
-          <li class:done={!!own?.recommendation}>
-            <b>AI decision</b>
-            {#if own?.recommendation}
-              <span class={own.recommendation === 'release' ? 'yes' : 'no'}>
-                {own.recommendation === 'release' ? 'Approved for release' : 'Not approved'}
-                {#if own.guardrailResult === 'pending'}(advice only){/if}
-              </span>
-              {#if own.confidence != null}
-                <span>Confidence {Math.round(own.confidence * 100)}% (auto-release needs {needed}%)</span>
-                <progress max="1" value={own.confidence} aria-label="AI confidence"></progress>
-              {/if}
-            {:else if target.status === 'submitted'}
-              <span>{left > 0 ? 'Runs when the review window ends' : 'Due now. Waiting for the next check'}</span>
-            {:else}
-              <span>No AI decision</span>
-            {/if}
-          </li>
-          <li class:done={!!outcome}>
-            <b>Outcome</b>
-            <span role="status">{outcome || 'Pending'}</span>
-          </li>
-        {/if}
+  <section class="panel" aria-label="AI review">
+    <div class="head">
+      <h3>AI review</h3>
+      {#if policy}<span class="pill">{autoOn ? `Auto-release on · ${windowLabel} window` : 'Auto-release off'}</span>{/if}
+    </div>
+
+    <div class="verdict">
+      <svg width="132" height="132" viewBox="0 0 148 148" role="img" aria-label={shown ? `Confidence ${pct} percent, ${needed} percent needed` : 'No confidence score yet'}>
+        <circle cx="74" cy="74" r="62" class="track" />
+        {#if shown}<circle cx="74" cy="74" r="62" class="arc" class:low={pct < needed} stroke-dasharray="{(pct / 100) * 389.6} 389.6" transform="rotate(-90 74 74)" />{/if}
+        <text x="74" y="78" class="score">{shown ? `${pct}%` : '–'}</text>
+        <text x="74" y="100" class="need">needs {needed}%</text>
+      </svg>
+      <div class="words">
+        <strong>{shown ? VERDICT[shown.recommendation!] ?? shown.recommendation : 'No decision yet'}</strong>
+        {#if shown?.guardrailResult === 'pending'}<span class="sub">Advice only. No money has moved.</span>{/if}
+        {#if outcome && !broken}<span role="status">{outcome}</span>{/if}
+        {#if deferred && !own}<span role="status">Not released automatically: {why}.</span>{/if}
+      </div>
+    </div>
+
+    {#if shown?.reasons.length}<ul>{#each shown.reasons as reason}<li>{reason}</li>{/each}</ul>{/if}
+    {#if shown?.risks.length}<div><span class="sub">Risks</span><ul>{#each shown.risks as risk}<li>{risk}</li>{/each}</ul></div>{/if}
+
+    {#if steps.length}
+      <ol>
+        {#each steps as step}
+          <li class:done={step.done}><b>{step.name}</b><span class="sub">{step.sub}</span></li>
+        {/each}
       </ol>
-      {#if policy?.autoReleaseEnabled && policy.autoReleaseMaxUsd && policy.amount > policy.autoReleaseMaxUsd}
-        <p class="note">This invoice is above the {policy.autoReleaseMaxUsd} USDC auto-release limit, so the client will decide.</p>
-      {/if}
+      {#if autoOn && target?.status === 'submitted' && left > 0}<progress max="1" value={elapsed} aria-label="Review window elapsed"></progress>{/if}
     {/if}
-    {#if deferred && !own}<p class="note" role="status">Not released automatically: {why}. The client decides.</p>{/if}
-    {#if run?.recommendation}
-      <p class="sub">Latest review</p>
-      <p><strong>{HEADLINE[run.recommendation] ?? run.recommendation}</strong>
-        {#if run.confidence != null}· {Math.round(run.confidence * 100)}% confidence{/if}</p>
-      {#if run.reasons.length}<ul>{#each run.reasons as reason}<li>{reason}</li>{/each}</ul>{/if}
-      {#if run.risks.length}<p class="sub">Risks</p><ul>{#each run.risks as risk}<li>{risk}</li>{/each}</ul>{/if}
+    {#if autoOn && policy?.autoReleaseMaxUsd && policy.amount > policy.autoReleaseMaxUsd}
+      <p>This invoice is above the {policy.autoReleaseMaxUsd} USDC auto-release limit, so the client will decide.</p>
     {/if}
-    <p class="sub">The AI reads the delivery note and any public text it can get from the links. It can’t see images, designs or pages behind a sign-in, so check the work yourself.</p>
-    {#if canAsk}<Button size="sm" variant="secondary" loading={busy} onclick={ask}>{run ? 'Review again' : 'Ask for AI review'}</Button>{/if}
-  </Card>
+
+    <div class="foot">
+      <span class="sub">The AI reads text only. Check images, designs and private pages yourself.</span>
+      {#if canAsk}<Button size="sm" variant="secondary" loading={busy} onclick={ask}>{run ? 'Review again' : 'Ask for AI review'}</Button>{/if}
+    </div>
+  </section>
 {/if}
 
 <style>
-  .h { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
-  p { margin: 0 0 8px; font-size: 14px; }
-  ul { margin: 0 0 8px; padding-left: 18px; font-size: 14px; overflow-wrap: anywhere; }
-  .steps { list-style: none; margin: 0 0 12px; padding: 0; }
-  .steps li { display: flex; flex-direction: column; gap: 2px; padding: 0 0 12px 12px; font-size: 14px; border-left: 2px solid var(--border-subtle); }
-  .steps li.done { border-left-color: var(--color-money-text, currentColor); }
+  .panel { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6); color: var(--color-surface); background: var(--color-primary-900); border-radius: var(--radius-modal); overflow-wrap: anywhere; }
+  .head, .foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3); }
+  h3, p { margin: 0; }
+  .pill { padding: 6px 12px; font-size: 13px; font-weight: 600; background: var(--color-primary-700); border-radius: var(--radius-full); }
+  .verdict { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-5); }
+  .track, .arc { fill: none; stroke-width: 14; }
+  .track { stroke: var(--color-primary-700); }
+  .arc { stroke: var(--color-yield-500); stroke-linecap: round; }
+  .arc.low { stroke: var(--color-warning-500); }
+  text { text-anchor: middle; fill: var(--color-surface); }
+  .score { font-size: 34px; font-weight: 700; }
+  .need { font-size: 13px; }
+  .words { display: flex; flex: 1; min-width: 180px; flex-direction: column; gap: var(--space-2); font-size: 14px; }
+  .words strong { font-size: 28px; line-height: 1.15; }
+  .sub { font-size: 13px; color: var(--color-primary-50); }
+  ul { margin: 0; padding-left: 18px; font-size: 14px; }
+  ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--space-3); }
+  ol li { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; font-size: 14px; border-top: 6px solid var(--color-primary-700); }
+  ol li.done { border-top-color: var(--color-yield-500); }
   progress { width: 100%; height: 8px; }
-  .yes { font-weight: 600; }
-  .no { font-weight: 600; color: var(--color-warning-700); }
-  .sub { color: var(--text-secondary); font-size: 13px; }
-  .note { padding: 8px 12px; background: var(--color-warning-50); color: var(--color-warning-700); border-radius: var(--radius-btn); }
+  .alert { display: flex; gap: var(--space-4); align-items: center; padding: var(--space-4) var(--space-5); font-size: 14px; background: var(--color-warning-50); border-radius: var(--radius-card); }
+  .mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; font-size: 22px; font-weight: 700; color: var(--color-surface); background: var(--color-warning-700); border-radius: var(--radius-full); }
 </style>

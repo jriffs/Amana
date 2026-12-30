@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { schema } from '../db/client.js';
 
@@ -12,6 +12,9 @@ function num(v: unknown): number | undefined {
   const n = Number(v);
   return Number.isFinite(n) ? n : undefined;
 }
+
+/** 10 minutes, so auto-release can be shown in a demo. */
+const MIN_REVIEW_HOURS = 10 / 60;
 
 export function mapMilestone(row: typeof schema.milestones.$inferSelect) {
   return {
@@ -65,12 +68,9 @@ export async function setMilestones(
     .where(eq(schema.invoices.id, id))
     .limit(1);
   if (!inv) throw Object.assign(new Error('invoice_not_found'), { status: 404 });
-  // Allow while Created; also allow if no milestones yet (indexer lag after create)
-  if (inv.status !== 'Created') {
-    const existing = await listMilestones(db, invoiceId);
-    if (existing.length > 0) {
-      throw Object.assign(new Error('milestones_locked'), { status: 409 });
-    }
+  // Terms are agreed before payment: write once, never after locking or funding.
+  if (inv.termsLockedAt || inv.status !== 'Created' || (await listMilestones(db, invoiceId)).length > 0) {
+    throw Object.assign(new Error('milestones_locked'), { status: 409 });
   }
 
   await db.delete(schema.milestones).where(eq(schema.milestones.invoiceId, id));
@@ -183,7 +183,7 @@ export async function patchInvoicePolicy(
     .where(eq(schema.invoices.id, id))
     .limit(1);
   if (!inv) throw Object.assign(new Error('invoice_not_found'), { status: 404 });
-  if (inv.status !== 'Created' && inv.status !== 'Funded') {
+  if (inv.termsLockedAt || inv.status !== 'Created') {
     throw Object.assign(new Error('invoice_locked'), { status: 409 });
   }
 
@@ -208,12 +208,14 @@ export async function patchInvoicePolicy(
           }
         : {}),
       ...(policy.reviewWindowHours != null
-        ? { reviewWindowHours: Math.max(0, Math.min(168, policy.reviewWindowHours)) }
+        ? { reviewWindowHours: Math.max(MIN_REVIEW_HOURS, Math.min(168, policy.reviewWindowHours)) }
         : {}),
+      termsLockedAt: new Date(),
       updatedAt: new Date(),
     })
-    .where(eq(schema.invoices.id, id))
+    .where(and(eq(schema.invoices.id, id), isNull(schema.invoices.termsLockedAt)))
     .returning();
+  if (!updated) throw Object.assign(new Error('invoice_locked'), { status: 409 });
 
   return {
     id: updated.id.toString(),

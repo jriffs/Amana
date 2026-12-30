@@ -6,7 +6,7 @@
 <Section id="how-it-works" title="How it works" tone="surface">
   <ol>
     {#each steps as s, i}
-      <li><span class="n" aria-hidden="true">{i + 1}</span><div><h3>{s.title}</h3><p>{s.text}</p></div></li>
+      <li><span class="n" aria-hidden="true">{i + 1}</span><div><h3>{s?.title}</h3><p>{s?.text}</p></div></li>
     {/each}
   </ol>
 </Section>
