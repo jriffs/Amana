@@ -10,7 +10,7 @@
 
 In Nigeria, paid work often runs on blind trust. Pay first and the worker may not deliver. Work first and the client may not pay. This hurts **freelancers** serving clients abroad, and **artisans** (plumbers, electricians, tailors, carpenters, painters) and the people who hire them.
 
-With Amana, the worker sends an invoice, the client pays into escrow, the worker delivers, and the money is released by the client or, if both opted in, by an AI-assisted policy after a review window.
+With Amana, the worker sends an invoice, the client pays into escrow, the worker delivers, and the money is released with the client's secret or passkey or, if auto-release is switched on, by an AI-assisted policy after a review window. Release is [not yet restricted to the client](#limitations-and-planned-solutions).
 
 **Vision: photo-proof for artisans** *(planned, not built yet)*. A plumber is hired to fix a broken sink. The client pays the invoice. Before starting, the plumber photographs the sink; after finishing, he photographs it again and submits both. If the client doesn't respond in time, AI compares the photos. If it is confident the job is done, the worker is paid. If not, the money stays in escrow for the client to decide.
 
@@ -64,19 +64,43 @@ flowchart LR
 ## Business advantages
 
 - **One product, two markets:** digital freelancers and local artisans share the same escrow flow.
-- **Trust on both sides:** the worker sees the money is there; the client keeps control until release.
+- **Trust on both sides:** the worker sees the money is there; the client sees the terms before paying (client-only release is [planned](#limitations-and-planned-solutions)).
 - **Reasons to return:** savings and a history of completed jobs.
 - **Possible revenue** *(proposed, not implemented)*: a small release fee, a share of real yield, business plans.
 
-## Status and limits
+## Limitations and planned solutions
 
-Testnet hackathon project. **Do not use with real money.**
+Amana is a testnet hackathon project. **Do not use it with real money.** These are the gaps we know about and how we plan to close them.
 
-- No refunds or disputes: once paid, funds can only be released to the worker.
-- The claim secret is created in the worker's browser, so the client is not the only one who can release.
-- Milestone and policy endpoints are not authenticated.
-- The AI can't read images or pages behind a sign-in, and there is no photo upload.
-- No Naira pay-in or cash-out.
+### Trust and security
+
+| Limitation today | Planned solution |
+|---|---|
+| **Release is not restricted to the client.** The worker's browser creates the claim secret, and when no client is set, `claim_releaser` accepts any passkey | The client registers a passkey before paying, stored on-chain as the only releaser. A separate on-chain auto-release function removes the need to share or store a secret |
+| No refunds, expiry or disputes: paid funds can only go to the worker | Refunds for undelivered work, expiry dates and a dispute process with a neutral resolver |
+| Milestone, policy, review and demo funding endpoints are not authenticated | Passkey-signed requests with per-role checks; remove demo helpers from production |
+| Milestones and auto-release terms are stored and locked by our server, not the contract | Store a hash of the agreed terms on-chain, which the client accepts when paying |
+| `on_deposit` can be called by anyone, so an unprocessed payment could be assigned to another invoice of the same amount | Restrict deposits to a verified path that ties each payment to its invoice |
+| The relayer holds encrypted claim secrets when auto-release is on | Replace secret custody with the on-chain auto-release function above |
+| No independent security audit | Audit the contract and server before mainnet |
+
+### AI review
+
+| Limitation today | Planned solution |
+|---|---|
+| Reads text only: no images, PDFs, private pages or script-rendered apps | Evidence uploads and image analysis |
+| The worker controls the delivery note and linked pages, which could be written to sway the model | Store a snapshot of the evidence, give clients a clear contest step and keep auto-release amount limits |
+| Model rate limits can delay reviews | A per-model cooldown with failover, and a job queue |
+
+### Product
+
+| Limitation today | Planned solution |
+|---|---|
+| Payment needs USDC; no Naira pay-in or cash-out | Licensed local on-ramp and off-ramp partners |
+| No photo proof for artisans yet | In-app before and after capture with time and location checks |
+| Yield is a funded demo reserve, and on-screen estimates assume it is funded | Integrate a real yield protocol with clear risk labels |
+| One `muxed_id` per invoice, not native muxed addresses | Adopt muxed contract addresses |
+| Redeploying the contract restarts invoice IDs and requires a clean database | Key stored records by contract ID as well as invoice ID |
 
 ## Technical details
 

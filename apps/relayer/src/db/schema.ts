@@ -70,6 +70,8 @@ export const invoices = pgTable(
       precision: 4,
       scale: 3,
     }).default('0.850'),
+    /** Set once. After this, milestones and auto-release policy can't change. */
+    termsLockedAt: timestamp('terms_locked_at', { withTimezone: true }),
     reviewWindowHours: doublePrecision('review_window_hours').notNull().default(24),
     description: text('description'),
     createdAt: timestamp('created_at', { withTimezone: true }),

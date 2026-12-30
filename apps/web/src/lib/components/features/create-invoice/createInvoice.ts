@@ -174,24 +174,36 @@ export async function createInvoice(
       }
     }
 
-    // Hand the secret to the server only once the policy and a milestone are in place.
-    let autoReleaseOn = false;
-    if (draft.autoReleaseEnabled) {
+    // Saving the policy also locks the terms, so it runs for every invoice, after the milestones.
+    const wantAuto = draft.autoReleaseEnabled && milestonesSaved;
+    let locked = false;
+    for (let attempt = 0; attempt < 3 && !locked; attempt++) {
       try {
-        if (!milestonesSaved) throw new Error('no milestones');
+        if (attempt) await new Promise((r) => setTimeout(r, 2000));
         await indexer.setInvoicePolicy(id, {
-          autoReleaseEnabled: true,
+          autoReleaseEnabled: wantAuto,
           reviewWindowHours: Math.max(10, Number(draft.reviewWindowMinutes) || 1440) / 60,
           autoReleaseMaxUsd: draft.autoReleaseMaxUsd.trim()
             ? parseAmount(draft.autoReleaseMaxUsd)
             : null,
           autoReleaseConfidenceMin: 0.85
         });
+        locked = true;
+      } catch (e) {
+        console.error('[createInvoice] saving terms failed', e);
+      }
+    }
+    if (!locked) warnings.push('The terms weren’t saved, so your client can’t pay this invoice. Create a new one.');
+
+    let autoReleaseOn = false;
+    if (draft.autoReleaseEnabled) {
+      try {
+        if (!wantAuto || !locked) throw new Error('terms not saved');
         await storeClaimSecretWithRetry(id, secretHex);
         autoReleaseOn = true;
       } catch (e) {
         console.error('[createInvoice] auto-release setup failed', e);
-        warnings.push('Auto-release is off because it couldn’t be set up. Release manually.');
+        warnings.push('Auto-release couldn’t be set up. Release manually.');
       }
     }
 

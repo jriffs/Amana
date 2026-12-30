@@ -3,8 +3,8 @@
 </script>
 
 <svelte:head>
-  <title>Amana · Get paid across borders. Earn while you work.</title>
-  <meta name="description" content="Invoice international clients, get paid in USDC, and earn on your money while the work is in progress." />
+  <title>Amana · Escrow for Nigerian freelancers</title>
+  <meta name="description" content="Send an invoice, get paid in USDC into escrow, and receive it when the work is done. Built for Nigerian freelancers." />
 </svelte:head>
 
 <SiteHeader />

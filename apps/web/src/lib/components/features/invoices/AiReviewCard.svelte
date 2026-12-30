@@ -44,10 +44,13 @@
   const elapsed = $derived(Math.min(1, Math.max(0, 1 - left / windowMs)));
   const own = $derived(run && target && run.milestoneId === target.id ? run : null);
   const needed = $derived(Math.round((policy?.autoReleaseConfidenceMin ?? 0.85) * 100));
+  const autoOn = $derived(!!policy?.autoReleaseEnabled);
   const outcome = $derived(
     target?.status === 'auto_released' ? 'Released automatically'
     : target?.status === 'accepted' ? 'The client accepted, so this milestone won’t auto-release'
     : target?.status === 'rejected' ? 'The client asked for changes, so auto-release is stopped'
+    : own?.guardrailResult === 'passed' ? 'This milestone passed. Release waits for every milestone'
+    : autoOn && milestones.some((m) => m.status === 'pending' || m.status === 'rejected') ? 'Waiting for every milestone to be delivered'
     : own?.guardrailResult === 'deferred_to_client' ? `Left to the client: ${why}`
     : own?.guardrailResult === 'failed_guardrail' || own?.guardrailResult === 'error'
       ? 'The automatic check failed. The client can release manually'
@@ -62,7 +65,6 @@
   const broken = $derived(
     target?.status === 'submitted' && (own?.guardrailResult === 'error' || own?.guardrailResult === 'failed_guardrail')
   );
-  const autoOn = $derived(!!policy?.autoReleaseEnabled);
   const VERDICT: Record<string, string> = {
     release: 'Approved for release', partial: 'Partly done', hold: 'Not approved'
   };
@@ -75,7 +77,7 @@
       ...list,
       { name: `Review window (${windowLabel})`, sub: waiting ? `${duration(left)} left` : `Ended ${formatDateTime(new Date(due).toISOString())}`, done: !waiting },
       { name: 'AI decision', sub: broken ? 'Check failed' : own?.recommendation ? VERDICT[own.recommendation] : waiting ? 'After the window' : 'Due now', done: !!own?.recommendation },
-      { name: 'Release', sub: target.status === 'auto_released' ? 'By policy' : outcome ? 'Left to the client' : 'Pending', done: target.status === 'auto_released' }
+      { name: 'Release', sub: target.status === 'auto_released' ? 'By policy' : own?.guardrailResult === 'deferred_to_client' ? 'Left to the client' : 'Needs every milestone', done: target.status === 'auto_released' }
     ];
   });
 

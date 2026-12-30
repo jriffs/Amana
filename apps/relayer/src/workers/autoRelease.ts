@@ -1,10 +1,11 @@
 /**
  * C6 — Auto-release worker
  *
- * After review_window_hours, optionally release on-chain via release_with_secret
- * only when deterministic guardrails pass. Gemini never sees the claim secret.
+ * The contract releases the whole invoice at once, so release_with_secret is only
+ * called when EVERY milestone has been accepted by the client, or delivered, left
+ * unanswered for the review window and passed the guardrails. Gemini never sees the claim secret.
  */
-import { and, eq, isNull, sql, inArray } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { config } from '../config.js';
 import { getDb, schema, type Db } from '../db/client.js';
 import { logger } from '../logger.js';
@@ -16,6 +17,17 @@ import {
   isClaimSecretCryptoConfigured,
 } from '../api/claimSecrets.js';
 import { callReleaseWithSecret } from '../stellar/releaseWithSecret.js';
+
+const defaultDeps = {
+  assist: runReleaseAssist,
+  release: callReleaseWithSecret,
+  getSecret: getDecryptedClaimSecret,
+  markUsed: markClaimSecretUsed,
+};
+export type Deps = typeof defaultDeps;
+
+type Invoice = typeof schema.invoices.$inferSelect;
+type Milestone = typeof schema.milestones.$inferSelect;
 
 let running = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -104,279 +116,164 @@ function evaluateGuardrails(params: {
   return { ok: true };
 }
 
-async function alreadyTerminalForMilestone(
-  db: Db,
-  milestoneId: bigint
-): Promise<boolean> {
-  const rows = await db
-    .select({
-      guardrailResult: schema.aiReleaseRuns.guardrailResult,
-    })
+/** The worker's verdict on the current delivery of a milestone, if it has one. */
+async function verdictFor(db: Db, m: Milestone): Promise<'passed' | 'stopped' | 'none'> {
+  const runs = await db
+    .select({ result: schema.aiReleaseRuns.guardrailResult, createdAt: schema.aiReleaseRuns.createdAt })
     .from(schema.aiReleaseRuns)
-    .where(eq(schema.aiReleaseRuns.milestoneId, milestoneId))
-    .limit(20);
-
-  return rows.some(
-    (r) => r.guardrailResult && TERMINAL_GUARDRAILS.has(r.guardrailResult)
-  );
+    .where(eq(schema.aiReleaseRuns.milestoneId, m.id));
+  // A resubmitted delivery is judged again.
+  const current = runs.filter((x) => m.submittedAt && x.createdAt >= m.submittedAt);
+  if (current.some((x) => x.result && TERMINAL_GUARDRAILS.has(x.result))) return 'stopped';
+  return current.some((x) => x.result === 'passed') ? 'passed' : 'none';
 }
 
-/**
- * Find candidates:
- * - milestone status = submitted
- * - submitted_at + review_window_hours < now
- * - invoice auto_release_enabled = 1
- * - invoice status = Funded
- */
-async function findDueCandidates(db: Db) {
-  // Join in SQL so review window is evaluated server-side
-  const rows = await db
-    .select({
-      milestone: schema.milestones,
-      invoice: schema.invoices,
-    })
-    .from(schema.milestones)
-    .innerJoin(
-      schema.invoices,
-      eq(schema.milestones.invoiceId, schema.invoices.id)
-    )
-    .where(
-      and(
-        eq(schema.milestones.status, 'submitted'),
-        eq(schema.invoices.status, 'Funded'),
-        eq(schema.invoices.autoReleaseEnabled, 1),
-        sql`${schema.milestones.submittedAt} IS NOT NULL`,
-        sql`${schema.milestones.submittedAt} + make_interval(secs => ${schema.invoices.reviewWindowHours} * 3600) < now()`
-      )
-    )
-    .limit(10);
-
-  return rows;
+async function setRun(db: Db, runId: bigint, guardrailResult: string, error: string | null) {
+  await db
+    .update(schema.aiReleaseRuns)
+    .set({ guardrailResult, error: error?.slice(0, 500) ?? null })
+    .where(eq(schema.aiReleaseRuns.id, runId));
 }
 
-async function processOne(
-  db: Db,
-  row: {
-    milestone: typeof schema.milestones.$inferSelect;
-    invoice: typeof schema.invoices.$inferSelect;
-  }
-): Promise<void> {
-  const { milestone, invoice } = row;
+async function processInvoice(db: Db, invoice: Invoice, deps: Deps): Promise<boolean> {
   const invoiceId = invoice.id.toString();
-  const milestoneId = milestone.id.toString();
+  const milestones = await db
+    .select()
+    .from(schema.milestones)
+    .where(eq(schema.milestones.invoiceId, invoice.id))
+    .orderBy(schema.milestones.sortOrder, schema.milestones.id);
 
-  // Single attempt per milestone (idempotent under retries)
-  if (await alreadyTerminalForMilestone(db, milestone.id)) {
-    logger.debug(
-      { milestoneId, invoiceId },
-      'auto-release skip: terminal run exists'
-    );
-    return;
+  // Anything undelivered, rejected or still inside its window blocks the whole release.
+  const windowMs = invoice.reviewWindowHours * 3_600_000;
+  const ready = (m: Milestone) =>
+    m.status === 'accepted' ||
+    (m.status === 'submitted' && m.submittedAt != null && m.submittedAt.getTime() + windowMs < Date.now());
+  const submitted = milestones.filter((m) => m.status === 'submitted');
+  if (submitted.length === 0 || !milestones.every(ready)) return false;
+
+  const unjudged: Milestone[] = [];
+  for (const m of submitted) {
+    const verdict = await verdictFor(db, m);
+    if (verdict === 'stopped') return false; // the client decides from here
+    if (verdict === 'none') unjudged.push(m);
   }
 
-  // Re-check secret presence before spending a Gemini call when possible
   const secretMeta = await db
-    .select({
-      usedAt: schema.claimSecrets.usedAt,
-    })
+    .select({ usedAt: schema.claimSecrets.usedAt })
     .from(schema.claimSecrets)
     .where(eq(schema.claimSecrets.invoiceId, invoice.id))
     .limit(1);
-
-  const hasRow = secretMeta[0] != null;
-  const unused = hasRow && !secretMeta[0]!.usedAt;
-
-  if (!unused) {
-    // No evaluation worth running — audit a lightweight deferred row
+  if (!secretMeta[0] || secretMeta[0].usedAt) {
     await db.insert(schema.aiReleaseRuns).values({
       invoiceId: invoice.id,
-      milestoneId: milestone.id,
+      milestoneId: submitted[0]!.id,
       promptVersion: 'worker-precheck',
-      inputSnapshot: {
-        reason: 'no_unused_secret',
-        invoiceId,
-        milestoneId,
-      },
+      inputSnapshot: { reason: 'no_unused_secret', invoiceId },
       recommendation: null,
       guardrailResult: 'deferred_to_client',
       error: 'no_unused_secret',
       createdAt: new Date(),
     });
-    logger.info(
-      { invoiceId, milestoneId },
-      'auto-release deferred: no unused secret'
-    );
-    return;
+    logger.info({ invoiceId }, 'auto-release deferred: no unused secret');
+    return false;
   }
 
-  if (!isGeminiConfigured()) {
-    logger.warn('auto-release: Gemini not configured — skip tick');
-    return;
-  }
+  const confidenceMin = Number(invoice.autoReleaseConfidenceMin ?? 0.85);
+  const maxUsd = invoice.autoReleaseMaxUsd != null ? parseAmount(invoice.autoReleaseMaxUsd) : null;
 
-  // C5 evaluation (inserts ai_release_runs with guardrail_result = pending)
-  let runId: string;
-  let recommendation: string;
-  let confidence: number;
-  try {
-    const assist = await runReleaseAssist(db, {
-      invoiceId,
-      milestoneId,
+  // One model call per invoice per tick, to stay inside rate limits.
+  let lastRunId: bigint | null = null;
+  const next = unjudged[0];
+  if (next) {
+    const milestoneId = next.id.toString();
+    let assist: Awaited<ReturnType<Deps['assist']>>;
+    try {
+      assist = await deps.assist(db, { invoiceId, milestoneId });
+    } catch (e: any) {
+      logger.warn({ err: String(e?.message || e), invoiceId, milestoneId }, 'auto-release assist failed');
+      return false;
+    }
+    lastRunId = BigInt(assist.runId);
+    const gate = evaluateGuardrails({
+      invoiceStatus: invoice.status,
+      milestoneStatus: next.status,
+      recommendation: assist.recommendation,
+      confidence: assist.confidence,
+      confidenceMin: Number.isFinite(confidenceMin) ? confidenceMin : 0.85,
+      amountUsd: parseAmount(invoice.amount),
+      maxUsd: maxUsd != null && Number.isFinite(maxUsd) ? maxUsd : null,
+      hasUnusedSecret: true, // checked above; re-verified at decrypt
     });
-    runId = assist.runId;
-    recommendation = assist.recommendation;
-    confidence = assist.confidence;
-  } catch (e: any) {
-    logger.warn(
-      { err: String(e?.message || e), invoiceId, milestoneId },
-      'auto-release assist failed'
-    );
-    // runReleaseAssist may have already written an error row
-    return;
+    if (!gate.ok) {
+      await setRun(db, lastRunId, 'deferred_to_client', `${gate.code}${gate.detail ? `: ${gate.detail}` : ''}`);
+      logger.info({ invoiceId, milestoneId, code: gate.code }, 'auto-release deferred (guardrail)');
+      return false;
+    }
+    await setRun(db, lastRunId, 'passed', null);
+    if (unjudged.length > 1) return false;
   }
 
-  const confidenceMin =
-    invoice.autoReleaseConfidenceMin != null
-      ? Number(invoice.autoReleaseConfidenceMin)
-      : 0.85;
+  // Everything has passed. The client may have acted while the model was thinking.
+  const latest = await db.select().from(schema.milestones).where(eq(schema.milestones.invoiceId, invoice.id));
+  const unchanged = latest.every((m) =>
+    milestones.some((o) => o.id === m.id && (o.status === m.status || m.status === 'accepted'))
+  );
+  if (!unchanged) return false;
 
-  const maxUsd =
-    invoice.autoReleaseMaxUsd != null
-      ? parseAmount(invoice.autoReleaseMaxUsd)
-      : null;
-
-  const amountUsd = parseAmount(invoice.amount);
-
-  const gate = evaluateGuardrails({
-    invoiceStatus: invoice.status,
-    milestoneStatus: milestone.status,
-    recommendation,
-    confidence,
-    confidenceMin: Number.isFinite(confidenceMin) ? confidenceMin : 0.85,
-    amountUsd,
-    maxUsd: maxUsd != null && Number.isFinite(maxUsd) ? maxUsd : null,
-    hasUnusedSecret: true, // checked above; re-verified at decrypt
-  });
-
-  if (!gate.ok) {
-    await db
-      .update(schema.aiReleaseRuns)
-      .set({
-        guardrailResult: 'deferred_to_client',
-        error: `${gate.code}${gate.detail ? `: ${gate.detail}` : ''}`.slice(
-          0,
-          500
-        ),
-      })
-      .where(eq(schema.aiReleaseRuns.id, BigInt(runId)));
-
-    logger.info(
-      { invoiceId, milestoneId, runId, code: gate.code, detail: gate.detail },
-      'auto-release deferred (guardrail)'
-    );
-    return;
+  // The run that records the outcome: this tick's, or the latest pass on a retry.
+  if (lastRunId == null) {
+    const rows = await db.select().from(schema.aiReleaseRuns).where(eq(schema.aiReleaseRuns.invoiceId, invoice.id));
+    lastRunId = rows.filter((x) => x.guardrailResult === 'passed').map((x) => x.id).sort((a, b) => (a < b ? 1 : -1))[0]!;
   }
 
-  // Decrypt only after all policy checks pass
-  let secretHex: string | null = null;
-  try {
-    secretHex = await getDecryptedClaimSecret(db, invoiceId);
-  } catch (e: any) {
-    await db
-      .update(schema.aiReleaseRuns)
-      .set({
-        guardrailResult: 'error',
-        error: `decrypt_failed: ${String(e?.message || e)}`.slice(0, 500),
-      })
-      .where(eq(schema.aiReleaseRuns.id, BigInt(runId)));
-    logger.warn({ invoiceId, milestoneId }, 'auto-release decrypt failed');
-    return;
-  }
-
-  if (!secretHex) {
-    await db
-      .update(schema.aiReleaseRuns)
-      .set({
-        guardrailResult: 'deferred_to_client',
-        error: 'no_unused_secret_at_release',
-      })
-      .where(eq(schema.aiReleaseRuns.id, BigInt(runId)));
-    return;
-  }
-
-  // On-chain release via existing relayer helper
   let txHash: string;
   try {
-    txHash = await callReleaseWithSecret(invoice.id, secretHex);
+    const secretHex = await deps.getSecret(db, invoiceId);
+    if (!secretHex) {
+      await setRun(db, lastRunId, 'deferred_to_client', 'no_unused_secret_at_release');
+      return false;
+    }
+    txHash = await deps.release(invoice.id, secretHex);
   } catch (e: any) {
+    // Passed verdicts are kept, so a transient failure retries without calling the model.
     const msg = String(e?.message || e);
-    await db
-      .update(schema.aiReleaseRuns)
-      .set({
-        guardrailResult: 'error',
-        error: msg.slice(0, 500),
-      })
-      .where(eq(schema.aiReleaseRuns.id, BigInt(runId)));
-    logger.warn(
-      { invoiceId, milestoneId, err: msg },
-      'auto-release chain call failed'
-    );
-    // Do not mark secret used — may retry after transient RPC failure
-    // but terminal-ish: mark failed_guardrail if permanent secret errors
+    logger.warn({ invoiceId, err: msg }, 'auto-release chain call failed');
     if (/ClaimSecretUsed|#8|ClaimSecretMismatch|#9|AlreadyReleased|#14/i.test(msg)) {
-      await db
-        .update(schema.aiReleaseRuns)
-        .set({ guardrailResult: 'failed_guardrail' })
-        .where(eq(schema.aiReleaseRuns.id, BigInt(runId)));
+      await setRun(db, lastRunId, 'failed_guardrail', msg);
       try {
-        await markClaimSecretUsed(db, invoiceId);
+        await deps.markUsed(db, invoiceId);
       } catch {
         /* ignore */
       }
     }
-    return;
+    return false;
   }
 
-  // Success path
-  await markClaimSecretUsed(db, invoiceId);
-
+  await deps.markUsed(db, invoiceId);
+  const now = new Date();
   await db
     .update(schema.milestones)
-    .set({
-      status: 'auto_released',
-      reviewedAt: new Date(),
-      reviewNote: 'auto_released_by_policy',
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.milestones.id, milestone.id));
-
+    .set({ status: 'auto_released', reviewedAt: now, reviewNote: 'auto_released_by_policy', updatedAt: now })
+    .where(and(eq(schema.milestones.invoiceId, invoice.id), eq(schema.milestones.status, 'submitted')));
   // Indexer will also set invoice Released; optimistic update helps UI
   await db
     .update(schema.invoices)
-    .set({
-      status: 'Released',
-      releasedAt: new Date(),
-      updatedAt: new Date(),
-    })
+    .set({ status: 'Released', releasedAt: now, updatedAt: now })
     .where(eq(schema.invoices.id, invoice.id));
-
   await db
     .update(schema.aiReleaseRuns)
-    .set({
-      guardrailResult: 'released',
-      txHash,
-      error: null,
-    })
-    .where(eq(schema.aiReleaseRuns.id, BigInt(runId)));
-
-  logger.info(
-    { invoiceId, milestoneId, runId, txHash },
-    'auto-release success'
-  );
+    .set({ guardrailResult: 'released', txHash, error: null })
+    .where(eq(schema.aiReleaseRuns.id, lastRunId));
+  logger.info({ invoiceId, txHash }, 'auto-release success');
+  return true;
 }
 
 /** One worker tick — safe to call from cron or admin endpoint */
-export async function autoReleaseOnce(): Promise<{ processed: number }> {
+export async function autoReleaseOnce(deps: Deps = defaultDeps): Promise<{ processed: number }> {
+  if (deps === defaultDeps && !isGeminiConfigured()) {
+    logger.warn('auto-release: Gemini not configured — skip tick');
+    return { processed: 0 };
+  }
   if (!config.DATABASE_URL) return { processed: 0 };
   if (!config.RELAYER_SECRET_KEY) {
     logger.warn('auto-release: RELAYER_SECRET_KEY missing');
@@ -388,20 +285,19 @@ export async function autoReleaseOnce(): Promise<{ processed: number }> {
   }
 
   const db = getDb();
-  const candidates = await findDueCandidates(db);
+  const candidates = await db
+    .select()
+    .from(schema.invoices)
+    .where(and(eq(schema.invoices.status, 'Funded'), eq(schema.invoices.autoReleaseEnabled, 1)));
   let processed = 0;
 
-  for (const row of candidates) {
+  for (const invoice of candidates) {
     try {
-      await processOne(db, row);
-      processed += 1;
+      if (await processInvoice(db, invoice, deps)) processed += 1;
     } catch (err: any) {
       logger.error(
-        {
-          err: String(err?.message || err),
-          milestoneId: row.milestone.id.toString(),
-        },
-        'auto-release processOne error'
+        { err: String(err?.message || err), invoiceId: invoice.id.toString() },
+        'auto-release processInvoice error'
       );
     }
   }

@@ -31,6 +31,7 @@ export function mapInvoiceRow(row: typeof schema.invoices.$inferSelect) {
     autoReleaseMaxUsd: num(row.autoReleaseMaxUsd) || undefined,
     autoReleaseConfidenceMin: num(row.autoReleaseConfidenceMin) ?? 0.85,
     reviewWindowHours: row.reviewWindowHours ?? 24,
+    termsLocked: row.termsLockedAt != null,
   };
 }
 

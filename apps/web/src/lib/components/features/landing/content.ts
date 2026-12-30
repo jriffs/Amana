@@ -7,7 +7,6 @@ export const problems = [
 export const steps = [
   { title: 'Create an invoice', text: 'Set the amount and how much to save automatically.' },
   { title: 'Share the payment link', text: 'Your client pays from their own wallet in one click.' },
-  { title: 'Funds are held safely', text: 'The payment waits and earns while you work.' },,
   { title: 'Funds are held safely', text: 'The payment waits and earns while you work.' },
   { title: 'Release and get paid', text: 'When the work is done, your client releases the funds.' }
 ];
